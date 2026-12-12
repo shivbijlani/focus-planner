@@ -206,6 +206,42 @@ These suites pin the lower-level support systems that the app and plugins rely o
 
 </details>
 
+## Shared libraries, Docs, and remote tools ([Domain-planner-shared-core](Domain-planner-shared-core), [Domain-docs-core](Domain-docs-core), [Domain-docs-publisher](Domain-docs-publisher), [Domain-planner-tools](Domain-planner-tools))
+
+These statements are derived from the suites of the four packages; each is an acceptance requirement.
+
+**Task ordering and moves**
+
+- Urgent (`🔴`) rows sort above all others; manager-priority rank outranks chain depth; within one priority a prerequisite sorts before the tasks that depend on it; icon order is the final tie-break.
+- A direct manager priority beats an alias; aliases resolve at the current node and are not walked; cycles and chains past the depth cap never crash and resolve to "none".
+- Snooze never changes a row's position within its section.
+- A move set contains the root first, in input order, plus only the tasks that resolve to that root; broken links are reported only for tasks left behind, with `resolvedToId` for alias hits.
+
+**Docs reading and review**
+
+- A document parses with a BOM or CRLF; fences are literal; unanchored content lands in block `b0`; only new and edited blocks are flagged as changed; block ids carry over only across unique matches.
+- Anchors disambiguate repeated quotes by context and offset, re-anchor same block, then anywhere, then become outdated, and support multi-block selections.
+- Review files from two devices merge by id with the higher clock winning, commutatively and idempotently; a disposition resolves a comment and a reopen overrides older dispositions.
+- Readers refuse oversized or schema-invalid index, review and response files, and a document whose stamp or title disagrees with its index entry.
+
+**Docs publishing**
+
+- Below the threshold nothing is created unless forced; a first publish is reader-valid; republishing carries block ids; only twenty history snapshots are kept.
+- A changed stamp or body-only hand edit is refused unless adopted; a failed rename restores earlier files and removes new directories; a live lock is never reclaimed.
+- Every open or reopened comment in the whole review set needs a disposition or an explicit partial reason; `needs-you` blocks.
+
+**Remote agent tools**
+
+- `find_tasks` is the first step; `add_task` is idempotent by title and allocates unused IDs; `append_journal` is idempotent per operation id and refuses forged attribution; `set_todo` reports stale references; `complete_task` stays completed even if a stale replica syncs afterwards.
+- No snapshot, write or request outside the content allowlist is ever accepted, and no write is planned without a precondition.
+- Broker mode walks `read_required`, `write_required`, `already_applied` without credentials; only `already_applied` means saved.
+- The release archive is reproducible and runs outside the repository.
+
+## Root: server and browser end-to-end ([Domain-root](Domain-root))
+
+- The local API lists markdown files and folders only; reads return 404 for missing files and 400 without a path; writes round-trip; paths that escape the planner folder (sibling-prefix, absolute, encoded traversal) are refused; deletes remove the file; todos extract from checkboxes and `TODO:`/`DONE:`; journal-exists reports non-empty journals only.
+- The browser suite exercises first run, add, priority, move, snooze, search, links, the journal thread, settings, the phone viewport, lanes, the agent session link and the Docs app, all against browser-only storage.
+
 ## Overnight-agent named-test inventory ([Domain-overnight-agent](Domain-overnight-agent))
 
 The inventory includes two overnight-agent check files, but `spec-facts.json` captured zero named `tests[]` entries for them. The file presence still matters because the acceptance corpus expects these checks to exist.
@@ -223,4 +259,4 @@ The inventory includes two overnight-agent check files, but `spec-facts.json` ca
 
 </details>
 
-`install-prompt` and `root` are listed in `domains`, but this snapshot contributes no `testFiles[]` rows for them. Their behaviour still belongs in the spec, but not in this test-derived acceptance page.
+`install-prompt` is listed in `domains`, but this snapshot contributes no `testFiles[]` rows for it. Its behaviour still belongs in the spec, but not in this test-derived acceptance page.

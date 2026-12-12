@@ -116,6 +116,41 @@ close followed by identity-checked force. Fresh evidence, a separate recovery co
 and the existing action lock prevent stale readings or competing checks from authorizing
 restarts. Thresholds, evidence rules, and limitations are documented in the plugin README.
 
+The restart decision is deliberately a pure function of evidence plus a persisted state file, so it
+can be replayed and tested without a desktop app. A restart is due only when the app is running,
+its closure was not intentional, and its age is known; the reason recorded is one of a quiet
+opportunity, a hard deadline, a confirmed stall, or memory pressure. Only the hard deadline, a
+confirmed stall, an urgent consumer recovery request and critical memory pressure may interrupt
+active work; everything else waits for a quiet window. Forced termination requires an explicit
+authorisation string, so a code path cannot kill the app by accident. State and config are written
+by swap-and-rename under an exclusive, lease-based lock, and an interrupted swap is rolled forward
+on the next load rather than guessed at. Unknown configuration keys are rejected, not ignored, so a
+typo cannot silently disable a safety limit.
+
+> [!NOTE]
+> **Technical detail: supervisor modules and defaults.** Optional; the paragraph above states the behaviour.
+
+<details>
+<summary><strong>Show the supervisor modules, default policy and memory-pressure thresholds</strong></summary>
+
+| Module | Role |
+| --- | --- |
+| `plugins/overnight-agent/checks/reliability-supervisor.mjs` | Core: `DEFAULT_CONFIG`, `validateConfig`, `loadConfig`, `loadState`, `atomicJsonWrite`, `acquireExclusiveLock`, `classifyActivity` / `assessActivity` (idle, active, unknown, excluded), `determineReason`, `cooldownStatus`, `restartCycleStatus`, `createSupervisor`, `commandAdapters`, `runCommand`, `main` |
+| `plugins/overnight-agent/checks/consumer-reliability-supervisor.mjs` | Consumer wrapper: `reconcileConsumerConfig` (from `user-settings.md`), `runConsumerSupervisor`, `readSupervisorStatus`, `nextEvaluationDelay`, `applyReliabilityPolicy` |
+| `plugins/overnight-agent/checks/memory-pressure.mjs` | `MEMORY_POLICY`, `assessMemory`, `observeMemory`, `memoryRestartReason`, `memoryStillRequiresRestart` |
+
+Default policy: preventive target 3 h, hard deadline 4 h, 15-minute quiet window, at least 60 minutes between
+app restarts, supervisor check every 900 s with a 15 s heartbeat and a 120 s lock lease, stuck-run repair
+enabled (grace 20 min, silence 15 min, confirmation 60 min), a restart attempt budget of 3 with a 5 s
+backoff. Memory-pressure recovery is **off** by default (`memoryPressure.enabled: false`).
+
+Memory pressure: `high` at 85 % of the commit limit, `critical` at 95 %; the app's private bytes must be
+at least 1 GiB and at least 10 % of committed memory before the pressure is attributed to it. Readings
+older than 90 s are unknown, a gap over 150 s resets confirmation, and pressure must persist 60 s across
+separate fresh observations. A different process identity (pid, start time, path) resets confirmation.
+
+</details>
+
 ## Liveness-gated stuck detection and orphan repair
 
 `plugins/overnight-agent/checks/stuck-run-sweep.mjs` is the main repairer for stuck workflow rows.
