@@ -80,8 +80,7 @@ A small slice from the real source shows the pattern:
 </details>
 ## Collected module families in `spec-facts.json`
 
-The table below groups the **174 collected JS modules** by file family. Counts come from
-`spec-facts.json`; examples are verbatim paths from that file.
+The table below groups the collected JS modules by file family; the current snapshot holds 275 modules in this domain, 204 of them check scripts under `plugins/overnight-agent/checks/`. Per-family counts in the table are approximate and grow with every new sweep; examples are verbatim paths from `spec-facts.json`.
 
 > [!NOTE]
 > **Technical detail: concrete reference.** Optional implementation detail; the surrounding section states the product behavior.

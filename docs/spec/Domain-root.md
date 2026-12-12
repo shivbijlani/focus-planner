@@ -42,7 +42,21 @@ Those route registrations in `server.js` are the whole backend surface. The impl
 
 ## Behavioural requirements and current test gap
 
-`spec-facts.json` lists **no root-level `*.test.js` files** under `testFiles[]`. That is an important fact about this domain: its contract is presently enforced by code review, package scripts, and integration use rather than dedicated root-domain unit tests. The relevant repository scripts from `spec-facts.json` are `dev`, `server`, `start`, `build`, `lint`, `test`, and the `predev`/`prebuild` `copy-sw` step.
+The server has unit tests in `server.test.js`: listing returns markdown files and folders only; a file read returns content, 404s when missing and 400s without a path; a write round-trips through a read; paths that escape the planner folder are refused, including sibling-prefix, absolute and encoded traversal paths (#790); deletion removes the file; todo extraction handles checkboxes and `TODO:`/`DONE:` prefixes; and the journal-exists check reports only non-empty journals. The build and lint configuration have no unit tests. The relevant repository scripts from `spec-facts.json` are `dev`, `server`, `start`, `build`, `lint`, `test`, `test:smoke`, and the `predev`/`prebuild` `copy-sw` step.
+
+The `root` domain also owns the browser end-to-end suite in `e2e/`, run by `playwright.config.js` against the browser-only IndexedDB provider ("Browser Storage"), so no sign-in or network is needed. It characterises what the app does today so refactors cannot silently break it:
+
+| Spec | Covers |
+| --- | --- |
+| `e2e/board.spec.js` | First run, add, priority, move, snooze, search, links |
+| `e2e/journal.spec.js` | The chat-thread journal, completion, deletion, persistence across reload |
+| `e2e/settings.spec.js` | The settings dialog, agent editors, and the storage providers offered |
+| `e2e/mobile.spec.js` | Phone viewport: the board renders and the row action sheet is reachable |
+| `e2e/lanes.spec.js` | Lanes on the board and in Settings; a single-PC user sees nothing new |
+| `e2e/agent-metadata.spec.js` | The 🤖 agent session link, with per-device files seeded straight into Browser Storage |
+| `e2e/docs-app.spec.js`, `e2e/docs-agent.spec.js`, `e2e/docs-seams.spec.js`, `e2e/maintenance.spec.js` | The Docs app, the Node agent loop against it, and the seams between them (a separate `playwright.docs-seams.config.js`), plus maintenance flows |
+
+`playwright.personal.config.js` is a production baseline only: isolated Edge contexts with synthetic browser-local files. `e2e/helpers.js` holds the shared helpers.
 
 Even without direct root tests, the code makes several required behaviours explicit:
 
@@ -53,4 +67,4 @@ Even without direct root tests, the code makes several required behaviours expli
 
 ## Failure modes
 
-The root domain’s failures are operational rather than data-model failures. If `server.js` is wrong, the local desktop workflow breaks: the browser cannot browse or edit the planner folder, or the Windows folder picker fails. If `vite.config.js` is wrong, service workers can be served from the wrong place, build IDs disappear, or CI starts collecting non-Vitest plugin self-tests and fails spuriously. If `eslint.config.js` is wrong, lint stops being a meaningful gate because globals or rules no longer match runtime reality. The absence of root-domain tests is itself a limitation worth preserving in the spec: rebuilders should not mistake these contracts for already-verified coverage.
+The root domain’s failures are operational rather than data-model failures. If `server.js` is wrong, the local desktop workflow breaks: the browser cannot browse or edit the planner folder, or the Windows folder picker fails. If `vite.config.js` is wrong, service workers can be served from the wrong place, build IDs disappear, or CI starts collecting non-Vitest plugin self-tests and fails spuriously. If `eslint.config.js` is wrong, lint stops being a meaningful gate because globals or rules no longer match runtime reality. The build and lint configuration are verified only indirectly, through the build, the lint run and the end-to-end suite: rebuilders should not mistake them for unit-tested contracts.

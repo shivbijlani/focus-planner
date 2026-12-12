@@ -274,6 +274,15 @@ npx vitest run packages/mcp-cred-vault/src/schema.test.js
 
 
 </details>
+## 7b. Build the Docs libraries, the publisher and the remote tools after the formats are stable
+
+Order matters because each layer imports the one before it.
+
+1. **Shared ordering library** (`packages/planner-shared-core`, [Domain-planner-shared-core](Domain-planner-shared-core)): pure functions, no dependencies. Verify with its sort and move-set tests: urgent first, manager rank before chain depth, cycles cut, aliases resolved at the current node.
+2. **Docs reader library** (`packages/docs-core`, [Domain-docs-core](Domain-docs-core)): grammar first (fence mask, hidden comments), then document parsing, anchors, links, review merge, and validation last. Verify with the parse, anchor, merge and refusal vectors in [Domain-docs](Domain-docs). The journal parser must import the same fence mask.
+3. **Docs publisher** (`packages/docs-publisher`, [Domain-docs-publisher](Domain-docs-publisher)): lock, lint, then atomic publish with history snapshots and recovery, then status, comments and acknowledgement, then the `fp-docs` command. Verify that an injected rename failure restores earlier files and that a changed stamp is refused.
+4. **Remote agent tools** (`packages/planner-tools`, [Domain-planner-tools](Domain-planner-tools)): allowlist first, then the pure operations over snapshots, then the plan/execute loop, the protocol, and finally the direct Graph client and release packer. Verify against an in-memory Graph fake that implements eTags and `If-Match` / `If-None-Match`: conflicts must re-plan, and `already_applied` must be reached only after the writes are visible.
+
 ## 8. Build the Overnight Agent plugin last
 
 The plugin depends on almost every format defined above:
