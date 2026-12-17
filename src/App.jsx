@@ -53,6 +53,18 @@ import { hideDocsFolder, hideAgentMetadataFolder, hideSidebarClutter } from './f
 import StorageMaintenance from './StorageMaintenance.jsx'
 import { journalFilePresentation } from './fileTreePresentation.js'
 import { useTaskBriefing } from './taskBriefing.js'
+import {
+  PIP_TIMER_PREFERENCES_KEY,
+  advanceTimerToNow,
+  normalizeTimerSettings,
+  normalizeTimerState,
+  pauseTimer,
+  resetTimer,
+  skipTimerPhase,
+  startTimer,
+  timerDurationMs,
+  timerRemainingMs,
+} from './pipTimer.js'
 
 // Docs' task chip / 📔 link opens the planner at `#journal=<id>` (plans/docs-app-design.md §3).
 // Captured once at load: init can run more than once (StrictMode, source switches), and the
@@ -1837,6 +1849,36 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
       .pip-priority { font-size: 1.4rem; }
       .pip-title { font-size: 1rem; font-weight: 600; color: #fff; flex: 1; }
       .pip-id { font-size: 0.75rem; color: #64748b; }
+      .pip-mode-toggle, .pip-button, .pip-preset { border: 1px solid #475569; border-radius: 6px;
+        background: #16213e; color: #cbd5e1; cursor: pointer; font: inherit; }
+      .pip-mode-toggle { padding: 5px 9px; margin-bottom: 10px; font-size: 0.75rem; }
+      .pip-button { min-height: 34px; padding: 6px 10px; font-size: 0.8rem; }
+      .pip-mode-toggle:hover, .pip-button:hover:not(:disabled), .pip-preset:hover:not(:disabled) {
+        border-color: #93c5fd; color: #fff; }
+      .pip-mode-toggle:focus-visible, .pip-button:focus-visible, .pip-preset:focus-visible {
+        outline: 2px solid #93c5fd; outline-offset: 2px; }
+      .pip-button:disabled, .pip-preset:disabled { cursor: not-allowed; opacity: 0.45; }
+      .pip-timer { --pip-phase: #fb7185; border: 1px solid #334155; border-radius: 8px;
+        padding: 10px 12px; margin-bottom: 12px; text-align: center; }
+      .pip-timer[data-phase="break"] { --pip-phase: #4ade80; }
+      .pip-timer[data-phase="longBreak"] { --pip-phase: #60a5fa; }
+      .pip-timer-phase { color: var(--pip-phase); font-size: 0.75rem; font-weight: 700;
+        letter-spacing: 0.04em; text-transform: uppercase; }
+      .pip-timer-time { display: block; color: #f8fafc; font-size: 2.8rem; font-variant-numeric: tabular-nums;
+        font-weight: 650; line-height: 1.08; margin: 2px 0 7px; }
+      .pip-timer progress { appearance: none; display: block; width: 100%; height: 5px; border: 0; }
+      .pip-timer progress::-webkit-progress-bar { background: #334155; border-radius: 5px; }
+      .pip-timer progress::-webkit-progress-value { background: var(--pip-phase); border-radius: 5px; }
+      .pip-timer progress::-moz-progress-bar { background: var(--pip-phase); border-radius: 5px; }
+      .pip-timer-status { color: #94a3b8; font-size: 0.7rem; margin-top: 5px; }
+      .pip-timer-controls { display: flex; justify-content: center; gap: 6px; margin-top: 8px; }
+      .pip-timer-controls .pip-button:first-child { background: #1e3a5f; color: #eff6ff; }
+      .pip-timer-presets { display: flex; justify-content: center; gap: 6px; margin-top: 7px; }
+      .pip-preset { padding: 4px 8px; color: #94a3b8; font-size: 0.68rem; }
+      .pip-preset[aria-pressed="true"] { border-color: #60a5fa; color: #bfdbfe; }
+      .pip-session-count { color: #cbd5e1; font-size: 0.7rem; margin-top: 6px; }
+      .pip-completion { color: var(--pip-phase); font-size: 0.72rem; min-height: 1em; margin-top: 4px; }
+      .pip-focus-title { color: #fff; font-size: 0.95rem; font-weight: 600; margin-bottom: 8px; }
       .pip-section-label { font-size: 0.75rem; color: #94a3b8; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em; }
       .pip-todo { padding: 4px 0; font-size: 0.9rem; color: #cbd5e1; display: flex; align-items: flex-start; gap: 6px; }
       .pip-todo::before { content: "○"; color: #60a5fa; flex-shrink: 0; margin-top: 1px; }
@@ -1847,55 +1889,288 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
     pipWindow.document.head.appendChild(style)
 
     const container = pipWindow.document.createElement('div')
-    container.innerHTML = `
-      <div class="pip-header">
-        <span class="pip-priority">${priority}</span>
-        <span class="pip-title">${taskName}</span>
-        ${taskId ? `<span class="pip-id">#${taskId}</span>` : ''}
+    const header = pipWindow.document.createElement('div')
+    header.className = 'pip-header'
+    const priorityLabel = pipWindow.document.createElement('span')
+    priorityLabel.className = 'pip-priority'
+    priorityLabel.textContent = priority
+    const title = pipWindow.document.createElement('span')
+    title.className = 'pip-title'
+    title.textContent = taskName
+    header.append(priorityLabel, title)
+    if (taskId) {
+      const idLabel = pipWindow.document.createElement('span')
+      idLabel.className = 'pip-id'
+      idLabel.textContent = `#${taskId}`
+      header.appendChild(idLabel)
+    }
+    container.appendChild(header)
+
+    const modeToggle = pipWindow.document.createElement('button')
+    modeToggle.type = 'button'
+    modeToggle.className = 'pip-mode-toggle'
+    modeToggle.textContent = 'Focus timer'
+    modeToggle.setAttribute('aria-label', 'Turn on focus timer mode')
+    modeToggle.setAttribute('aria-pressed', 'false')
+    modeToggle.dataset.pipInteractive = 'true'
+    container.appendChild(modeToggle)
+
+    const stickyContent = pipWindow.document.createElement('div')
+    stickyContent.className = 'pip-sticky-content'
+
+    const timerPanel = pipWindow.document.createElement('section')
+    timerPanel.className = 'pip-timer'
+    timerPanel.dataset.phase = 'focus'
+    timerPanel.hidden = true
+    timerPanel.setAttribute('aria-label', 'Pomodoro focus timer')
+    timerPanel.dataset.pipInteractive = 'true'
+    timerPanel.innerHTML = `
+      <div class="pip-timer-phase"></div>
+      <time class="pip-timer-time" aria-label="Time remaining"></time>
+      <progress max="100" value="0" aria-label="Timer progress"></progress>
+      <div class="pip-session-count"></div>
+      <div class="pip-timer-status" role="status" aria-live="polite"></div>
+      <div class="pip-timer-controls">
+        <button type="button" class="pip-button pip-start"></button>
+        <button type="button" class="pip-button pip-reset" aria-label="Reset timer">Reset</button>
+        <button type="button" class="pip-button pip-skip" aria-label="Skip to next phase">Skip phase</button>
       </div>
+      <div class="pip-timer-presets" role="group" aria-label="Timer presets">
+        <button type="button" class="pip-preset" data-preset="25" aria-pressed="true">25m / 5m</button>
+        <button type="button" class="pip-preset" data-preset="50" aria-pressed="false">50m / 10m</button>
+      </div>
+      <div class="pip-completion" aria-live="polite"></div>
     `
+    container.appendChild(timerPanel)
+    const focusTaskTitle = pipWindow.document.createElement('div')
+    focusTaskTitle.className = 'pip-focus-title'
+    focusTaskTitle.textContent = taskName
+    focusTaskTitle.hidden = true
+    container.append(focusTaskTitle, stickyContent)
     pipWindow.document.body.appendChild(container)
 
     // Double-click anywhere to jump to journal in main window
-    pipWindow.document.body.addEventListener('dblclick', () => {
+    pipWindow.document.body.addEventListener('dblclick', (event) => {
+      if (event.target.closest?.('[data-pip-interactive]')) return
       if (journalPath) {
         onNavigate(journalPath)
       }
       window.focus()
     })
 
+    const taskKey = encodeURIComponent(String(taskId || journalPath || taskName || 'untitled'))
+    const stateKey = `focus-planner:pip-timer:task:${taskKey}`
+    const readStoredValue = (key) => {
+      try {
+        return JSON.parse(pipWindow.localStorage.getItem(key) || 'null')
+      } catch {
+        return null
+      }
+    }
+    const writeStoredValue = (key, value) => {
+      try {
+        pipWindow.localStorage.setItem(key, JSON.stringify(value))
+      } catch {
+        // The timer remains usable if browser storage is unavailable or full.
+      }
+    }
+
+    let timerSettings = normalizeTimerSettings(readStoredValue(PIP_TIMER_PREFERENCES_KEY))
+    const restoredState = normalizeTimerState(readStoredValue(stateKey), timerSettings)
+    let timerState = advanceTimerToNow(restoredState, timerSettings)
+    const timerCaughtUp = timerState !== restoredState
+    let timerInterval = null
+    let completionTimeout = null
+    let audioContext = null
+    const phaseLabels = { focus: 'Focus', break: 'Break', longBreak: 'Long break' }
+    const timeLabel = timerPanel.querySelector('.pip-timer-time')
+    const phaseLabel = timerPanel.querySelector('.pip-timer-phase')
+    const progress = timerPanel.querySelector('progress')
+    const sessionCount = timerPanel.querySelector('.pip-session-count')
+    const timerStatus = timerPanel.querySelector('.pip-timer-status')
+    const completionMessage = timerPanel.querySelector('.pip-completion')
+    const startButton = timerPanel.querySelector('.pip-start')
+    const resetButton = timerPanel.querySelector('.pip-reset')
+    const skipButton = timerPanel.querySelector('.pip-skip')
+    const presetButtons = [...timerPanel.querySelectorAll('.pip-preset')]
+
+    const saveState = () => writeStoredValue(stateKey, timerState)
+    if (timerCaughtUp) saveState()
+    const renderTimer = (now = Date.now()) => {
+      const remainingMs = timerRemainingMs(timerState, now)
+      const duration = timerDurationMs(timerState.phase, timerSettings)
+      const totalSeconds = Math.ceil(remainingMs / 1000)
+      const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0')
+      const seconds = (totalSeconds % 60).toString().padStart(2, '0')
+      timeLabel.textContent = `${minutes}:${seconds}`
+      phaseLabel.textContent = phaseLabels[timerState.phase]
+      timerPanel.dataset.phase = timerState.phase
+      timeLabel.setAttribute('aria-label', `${phaseLabels[timerState.phase]} time remaining: ${minutes} minutes ${seconds} seconds`)
+      progress.value = Math.max(0, Math.min(100, ((duration - remainingMs) / duration) * 100))
+      progress.setAttribute('aria-valuetext', `${Math.round(progress.value)}% complete`)
+      sessionCount.textContent = `${timerState.completedSessions} focus ${timerState.completedSessions === 1 ? 'session' : 'sessions'} completed`
+      timerStatus.textContent = timerState.status === 'running'
+        ? 'Timer running'
+        : timerState.status === 'paused'
+          ? 'Timer paused'
+          : 'Ready when you are'
+      startButton.textContent = timerState.status === 'running'
+        ? 'Pause'
+        : timerState.status === 'paused'
+          ? 'Resume'
+          : 'Start'
+      startButton.setAttribute('aria-label', `${timerState.status === 'running' ? 'Pause' : timerState.status === 'paused' ? 'Resume' : 'Start'} ${phaseLabels[timerState.phase].toLowerCase()} timer`)
+      presetButtons.forEach((button) => {
+        const selected = Number(button.dataset.preset) === timerSettings.focusMinutes
+        button.setAttribute('aria-pressed', String(selected))
+        button.disabled = timerState.status === 'running'
+      })
+    }
+    const startTicker = () => {
+      if (timerInterval) return
+      timerInterval = pipWindow.setInterval(() => {
+        const previousPhase = timerState.phase
+        const previousCompleted = timerState.completedSessions
+        timerState = advanceTimerToNow(timerState, timerSettings)
+        if (timerState.phase !== previousPhase || timerState.completedSessions !== previousCompleted) {
+          completionMessage.textContent = `${phaseLabels[previousPhase]} complete — ${phaseLabels[timerState.phase].toLowerCase()} time.`
+          if (completionTimeout) pipWindow.clearTimeout(completionTimeout)
+          completionTimeout = pipWindow.setTimeout(() => { completionMessage.textContent = '' }, 5000)
+          try {
+            if (!audioContext) {
+              const AudioContext = pipWindow.AudioContext || pipWindow.webkitAudioContext
+              if (AudioContext) audioContext = new AudioContext()
+            }
+            if (audioContext?.state === 'suspended') audioContext.resume()?.catch(() => {})
+            if (audioContext) {
+              const oscillator = audioContext.createOscillator()
+              const gain = audioContext.createGain()
+              oscillator.frequency.value = 660
+              gain.gain.setValueAtTime(0.08, audioContext.currentTime)
+              gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.22)
+              oscillator.connect(gain)
+              gain.connect(audioContext.destination)
+              oscillator.start()
+              oscillator.stop(audioContext.currentTime + 0.22)
+            }
+          } catch {
+            // Visual phase feedback remains available when Web Audio is blocked.
+          }
+          saveState()
+        }
+        renderTimer()
+        if (timerState.status !== 'running') {
+          pipWindow.clearInterval(timerInterval)
+          timerInterval = null
+        }
+      }, 250)
+    }
+    const persistAndRender = () => {
+      saveState()
+      renderTimer()
+      if (timerState.status === 'running' && !timerPanel.hidden) startTicker()
+      else if (timerInterval) {
+        pipWindow.clearInterval(timerInterval)
+        timerInterval = null
+      }
+    }
+
+    modeToggle.addEventListener('click', () => {
+      const showTimer = timerPanel.hidden
+      timerPanel.hidden = !showTimer
+      stickyContent.hidden = showTimer
+      modeToggle.textContent = showTimer ? 'Sticky note' : 'Focus timer'
+      modeToggle.setAttribute('aria-label', showTimer ? 'Turn off focus timer mode' : 'Turn on focus timer mode')
+      modeToggle.setAttribute('aria-pressed', String(showTimer))
+      header.hidden = showTimer
+      focusTaskTitle.hidden = !showTimer
+      if (showTimer) {
+        timerState = advanceTimerToNow(timerState, timerSettings)
+        saveState()
+        renderTimer()
+        if (timerState.status === 'running') startTicker()
+      } else if (timerInterval) {
+        pipWindow.clearInterval(timerInterval)
+        timerInterval = null
+      }
+    })
+
+    startButton.addEventListener('click', () => {
+      if (timerState.status === 'running') timerState = pauseTimer(timerState, timerSettings)
+      else {
+        timerState = advanceTimerToNow(timerState, timerSettings)
+        timerState = startTimer(timerState)
+      }
+      persistAndRender()
+    })
+    resetButton.addEventListener('click', () => {
+      timerState = resetTimer(timerSettings)
+      completionMessage.textContent = ''
+      persistAndRender()
+    })
+    skipButton.addEventListener('click', () => {
+      timerState = skipTimerPhase(timerState, timerSettings)
+      completionMessage.textContent = ''
+      persistAndRender()
+    })
+    presetButtons.forEach((button) => {
+      button.addEventListener('click', () => {
+        timerSettings = normalizeTimerSettings({
+          focusMinutes: Number(button.dataset.preset),
+          breakMinutes: Number(button.dataset.preset) === 50 ? 10 : 5,
+        })
+        timerState = {
+          ...timerState,
+          remainingMs: timerDurationMs(timerState.phase, timerSettings),
+          deadline: null,
+          status: timerState.status === 'running' ? 'paused' : timerState.status,
+        }
+        writeStoredValue(PIP_TIMER_PREFERENCES_KEY, timerSettings)
+        persistAndRender()
+      })
+    })
+
+    renderTimer()
+    pipWindow.addEventListener('pagehide', () => {
+      if (timerInterval) pipWindow.clearInterval(timerInterval)
+      if (completionTimeout) pipWindow.clearTimeout(completionTimeout)
+      if (audioContext?.state !== 'closed') audioContext?.close()
+    }, { once: true })
+
     // Fetch and show todos if journal exists
     if (journalPath) {
       try {
         const todos = await storage.getTodos(journalPath)
+        if (pipWindow.closed) return
         if (todos.length > 0) {
           const label = pipWindow.document.createElement('div')
           label.className = 'pip-section-label'
           label.textContent = 'To Do'
-          container.appendChild(label)
+          stickyContent.appendChild(label)
           for (const todo of todos) {
             const item = pipWindow.document.createElement('div')
             item.className = `pip-todo${todo.done ? ' done' : ''}`
             item.textContent = todo.text
-            container.appendChild(item)
+            stickyContent.appendChild(item)
           }
         } else {
           const empty = pipWindow.document.createElement('div')
           empty.className = 'pip-empty'
           empty.textContent = 'No todos in journal'
-          container.appendChild(empty)
+          stickyContent.appendChild(empty)
         }
       } catch {
+        if (pipWindow.closed) return
         const err = pipWindow.document.createElement('div')
         err.className = 'pip-empty'
         err.textContent = 'Could not load journal'
-        container.appendChild(err)
+        stickyContent.appendChild(err)
       }
     } else {
       const empty = pipWindow.document.createElement('div')
       empty.className = 'pip-empty'
       empty.textContent = 'No journal for this task'
-      container.appendChild(empty)
+      stickyContent.appendChild(empty)
     }
   }
 
