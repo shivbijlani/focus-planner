@@ -91,8 +91,8 @@ function DocsSession({ host, bootStorage }) {
     return (
       <div className="dx-empty-page">
         <h1>📄 Docs</h1>
-        <p>Docs reads the same folder as Focus Planner. Open Focus Planner once to connect your storage, then come back.</p>
-        <a className="dx-btn dx-btn-primary" href={plannerUrl()}>Open Focus Planner</a>
+        <p>Docs reads the same folder as Focus Planner. Open Focus Planner to connect or sign in to the storage that contains your planner files, then come back.</p>
+        <a className="dx-btn dx-btn-primary" href={plannerUrl()}>Open Focus Planner to connect or sign in</a>
       </div>
     )
   }

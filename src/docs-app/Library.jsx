@@ -39,6 +39,7 @@ export default function Library({ index, draftScope, onOpenDoc, plannerHref, rel
   }), [index, summaries, draftCounts])
 
   const list = filterLibrary(cards, tab, q)
+  const emptyLibrary = cards.length === 0
 
   return (
     <div className="lib">
@@ -59,9 +60,13 @@ export default function Library({ index, draftScope, onOpenDoc, plannerHref, rel
           )
         })}
       </div>
-      {!index && <div className="dx-empty-page"><p>No documents yet.</p><p className="dx-hint">Catch-up docs appear here once a task's journal gets long enough for the agent to write one.</p></div>}
+      {emptyLibrary && <div className="dx-empty-page">
+        <p>No documents found in this storage.</p>
+        <p>Storage may be disconnected, or Docs may not have been indexed here yet. Open Focus Planner and sign in to the storage that contains your planner files, then return to Docs.</p>
+        <a className="dx-btn dx-btn-primary" href={plannerHref}>Open Focus Planner to connect or sign in</a>
+      </div>}
       {loadError && <div className="dx-empty-page" role="alert"><p>Docs data is invalid or unavailable.</p><p>{loadError}</p></div>}
-      {index && list.length === 0 && <p className="dx-empty">{tab === 'needs' ? 'Nothing needs you. 🎉' : 'No documents match.'}</p>}
+      {!emptyLibrary && list.length === 0 && <p className="dx-empty">{tab === 'needs' ? 'Nothing needs you. 🎉' : 'No documents match.'}</p>}
       <ul className="lib-list">
         {list.map((c) => (
           <li key={c.id}>
