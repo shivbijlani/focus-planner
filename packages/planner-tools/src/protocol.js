@@ -73,6 +73,16 @@ export const TOOL_DEFINITIONS = [
     annotations: { ...mutation, destructiveHint: true },
   },
   {
+    name: 'docs_comments',
+    description: 'READ ONLY. Scan indexed task review sets for open or needs-you comments. Returns the task and document IDs, commented revision, quote, intent, body and creation time.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['status'], properties: {
+      status: { type: 'string', enum: ['open'] },
+      since: { type: 'string', description: 'Inclusive UTC creation timestamp, e.g. 2026-10-21T17:00:00Z.' },
+      taskIds: { type: 'array', items: taskId, description: 'Optional task numbers; omitted scans every task review set.' },
+    } },
+    annotations: readOnly,
+  },
+  {
     name: 'docs_read',
     description: 'READ ONLY. The task\'s Docs catch-up document set (primary plus linked supporting docs such as a resume draft): each doc\'s id, rev, url, editable draft Markdown and block ids, and every open user comment (quote, intent, body, block). Use it when the user says they commented on a doc.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'], properties: { taskId, includeDrafts: { type: 'boolean', description: 'Default true; false returns only status and comments.' } } },
@@ -101,7 +111,7 @@ export const TOOL_DEFINITIONS = [
 
 export const BROKER_TOOL = {
   name: 'planner_plan',
-  description: 'Tokenless Focus Planner transport. Performs no HTTP and takes no credentials. Call with tool (find_tasks, get_task, add_task, set_priority, move_task, append_journal, set_todo, complete_task, docs_read, docs_publish), its arguments, and the content/id/etag snapshots you already fetched. Follow read_required by fetching the listed Graph files (it can ask more than once as it discovers files); follow write_required by executing the conditional PUTs in order through the secure Graph broker, then discard snapshots, re-read and call again. Only "already_applied" means a change is saved; never report write_required as done. Start every request with find_tasks.',
+  description: 'Tokenless Focus Planner transport. Performs no HTTP and takes no credentials. Call with tool (find_tasks, get_task, add_task, set_priority, move_task, append_journal, set_todo, complete_task, docs_comments, docs_read, docs_publish), its arguments, and the content/id/etag snapshots you already fetched. Follow read_required by fetching the listed Graph files (it can ask more than once as it discovers files); follow write_required by executing the conditional PUTs in order through the secure Graph broker, then discard snapshots, re-read and call again. Only "already_applied" means a change is saved; never report write_required as done. Start every request with find_tasks.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['tool', 'arguments'],
     properties: {

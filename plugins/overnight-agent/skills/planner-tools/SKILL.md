@@ -6,15 +6,27 @@ description: >-
   check a journal todo, or complete a task. Use whenever an agent needs to read or update
   planner tasks or journals from a chat, Muse, or a script. Runs the pinned planner-tools
   release (Node 22+), which uses the app's own mutation code and conditional OneDrive writes.
+  Also reads and publishes native Docs review sets.
   Guardrail and settings files are unreachable through it.
 ---
 
 # Planner tools
 
-Pinned release: `planner-tools-v1.0.0` on github.com/shivbijlani/focus-planner.
-Archive `planner-tools-1.0.0.tgz`; verify it against `planner-tools-1.0.0.tgz.sha256`
+Pinned release: `planner-tools-v1.1.0` on github.com/shivbijlani/focus-planner.
+Archive `planner-tools-1.1.0.tgz`; verify it against `planner-tools-1.1.0.tgz.sha256`
 before extracting. Entry point after `tar -xzf`:
 `node package/packages/planner-tools/bin/planner.js`. Full contract: `package/README.md`.
+
+Available tools: `find_tasks`, `get_task`, `add_task`, `set_priority`, `move_task`,
+`append_journal`, `set_todo`, `complete_task`, `docs_read`, and `docs_publish`.
+
+## Docs review loop
+
+Publish a primary catch-up and linked draft with `docs_publish` and share the
+returned URL. After the user sends comments, use `docs_read` for the drafts,
+revisions and open comments. Revise the full drafts, answer in the document, and
+call `docs_publish` with the base revisions and a disposition for every comment.
+Only `already_applied` confirms publication; share the new revision URL then.
 
 ## How to call it
 

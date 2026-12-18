@@ -82,8 +82,18 @@ avoid duplicates. Use one `operationId` per intended change (16-120 of
 | `append_journal` | `taskId`, `text`, `author`, `operationId`, `timeZone` | agent bubble; creates the journal if missing; a hidden `planner-op` marker makes retries exact |
 | `set_todo` | `taskId`, `todoIndex`, `todoText`, `done`, `operationId` | index + exact text from `get_task` |
 | `complete_task` | `taskId`, `outcome?`, `comment?`, `author?`, `operationId`, `timeZone` | archives, removes, re-parents children; confirm with the user first |
+| `docs_comments` | `status: "open"`, `since?`, `taskIds?` | read only; scan indexed task review sets for open and needs-you comments (source branch only, not in the pinned 1.1.0 release) |
 | `docs_read` | `taskId`, `includeDrafts?` | read only; the task's Docs set (primary + linked drafts) with editable Markdown, block ids and open comments |
 | `docs_publish` | `taskId`, `summary`, `baseRev`, `draft?`, `linked?`, `dispositions?`, `author?`, `timeZone?`, `operationId` | next Docs revision through the sanctioned publisher; one disposition per open comment |
+
+`docs_comments` returns an array of `{taskId, docId, rev, commentId, quote,
+intent, body, createdAt}`. `rev` is the revision the comment was made on.
+`since`, when supplied, is an inclusive UTC creation timestamp. `taskIds`
+restricts the scan to those task numbers; an empty array scans none. Review
+sets include the task's primary and linked documents up to three hops, like
+`docs_read`. A shared document appears once per task whose review set includes
+it. Unbound documents are not scanned. Missing or invalid response data fails
+the scan rather than returning an incomplete result.
 
 ## Docs draft review loop
 

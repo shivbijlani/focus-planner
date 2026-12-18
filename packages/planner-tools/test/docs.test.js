@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { runTool, planTool } from '../src/plan.js'
 import { graphClient } from '../src/graph.js'
+import { protocol } from '../src/protocol.js'
 import { readStatus, readComments } from '../../docs-publisher/src/publisher.js'
 import { BOARD, COMPLETED, JOURNAL_31, fakeGraph } from './fakeGraph.js'
 
@@ -94,6 +95,7 @@ describe('Docs draft -> comment -> better draft loop', () => {
       linked: [{ alias: 'resume', draft: DRAFT_V1 }],
       author: 'muse', timeZone: 'America/Los_Angeles', operationId: 'muse:test:create-0001',
     })
+
     expect(created.state).toBe('already_applied')
     const primaryId = created.result.doc
     const draftId = created.result.linked[0].doc
@@ -196,5 +198,105 @@ describe('Docs draft -> comment -> better draft loop', () => {
     expect(names).toEqual(expect.arrayContaining(['journal/task-31.md', 'docs/d-aaaaaa/doc.md', 'docs/d-aaaaaa/review.json', 'docs/d-aaaaaa/response.json']))
     expect(names.some(n => /settings|agent-gate|AGENTS/.test(n))).toBe(false)
     await expect(planTool({ tool: 'docs_read', arguments: { taskId: '31' }, snapshots: { 'user-settings.md': { content: '', id: 'x', etag: 'y' } } })).rejects.toMatchObject({ code: 'POLICY_DENIED' })
+  })
+})
+
+describe('docs_comments', () => {
+  const at = '2026-10-21T17:00:00.000Z'
+  const newer = '2026-10-22T17:00:00.000Z'
+  const primary = 'd-aaaaaa'
+  const other = 'd-bbbbbb'
+  const linked = 'd-cccccc'
+  const entry = (title, extra = {}) => ({ title, primary: false, rev: 2, updatedAt: at, links: [], ...extra })
+  const index = {
+    version: 1, tasks: { 31: primary, 32: other },
+    docs: {
+      [primary]: entry('First', { primary: true, task: 31, links: [linked] }),
+      [other]: entry('Second', { primary: true, task: 32, links: [linked] }),
+      [linked]: entry('Supporting'),
+    },
+  }
+  const comment = (body, extra = {}) => ({
+    rev: 1, anchor: { block: 'b1', quote: `quote ${body}` }, intent: 'question', body,
+    createdAt: at, reviewId: 'rv_test', status: 'open', clock: 1, ...extra,
+  })
+  const review = comments => JSON.stringify({ version: 1, readRev: 1, reviews: { rv_test: { rev: 1, submittedAt: at } }, comments })
+  const response = dispositions => JSON.stringify({ version: 1, rev: 2, revisions: [{ rev: 2, at, summary: 'Updated' }], dispositions })
+  function fixture() {
+    const g = fakeGraph({
+      'docs/index.json': JSON.stringify(index),
+      [`docs/${primary}/review.json`]: review({ c_open: comment('open'), c_done: comment('done'), c_needs: comment('needs', { createdAt: newer }) }),
+      [`docs/${primary}/response.json`]: response({ c_done: { status: 'done', rev: 2, blocks: ['b1'] }, c_needs: { status: 'needs-you', rev: 2, blocks: ['b1'] } }),
+      [`docs/${other}/review.json`]: review({}),
+      [`docs/${other}/response.json`]: response({}),
+      [`docs/${linked}/review.json`]: review({ c_reopened: comment('reopened', { status: 'reopened', reopenedAt: newer, reopenedRev: 2 }) }),
+      [`docs/${linked}/response.json`]: response({ c_reopened: { status: 'answered', rev: 2, blocks: ['b1'] } }),
+    })
+    const client = graphClient({ getAccessToken: async () => 'token', fetchImpl: g.fetchImpl })
+    return { g, client, run: args => runTool(client, { tool: 'docs_comments', arguments: args }) }
+  }
+
+  it('scans linked and shared docs, includes unresolved and reopened comments, and performs no writes', async () => {
+    const { g, run } = fixture()
+    const res = await run({ status: 'open' })
+    expect(res.state).toBe('read_complete')
+    expect(res.result).toEqual([
+      { taskId: '31', docId: primary, rev: 1, commentId: 'c_open', quote: 'quote open', intent: 'question', body: 'open', createdAt: at },
+      { taskId: '31', docId: primary, rev: 1, commentId: 'c_needs', quote: 'quote needs', intent: 'question', body: 'needs', createdAt: newer },
+      { taskId: '31', docId: linked, rev: 1, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
+      { taskId: '32', docId: linked, rev: 1, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
+    ])
+    expect(g.state.calls.every(c => c.method === 'GET')).toBe(true)
+    expect(g.state.calls.some(c => /doc\.md|journal|planner\.md/.test(c.url))).toBe(false)
+  })
+
+  it('filters by task and inclusive creation time; empty and unknown task sets are empty', async () => {
+    const { run } = fixture()
+    expect((await run({ status: 'open', taskIds: ['031', '31'], since: newer })).result)
+      .toEqual([{ taskId: '31', docId: primary, rev: 1, commentId: 'c_needs', quote: 'quote needs', intent: 'question', body: 'needs', createdAt: newer }])
+    expect((await run({ status: 'open', taskIds: [] })).result).toEqual([])
+    expect((await run({ status: 'open', taskIds: ['999'] })).result).toEqual([])
+    expect((await run({ status: 'open', since: '2026-10-23T00:00:00Z' })).result).toEqual([])
+  })
+
+  it('discovers only required review and response files in broker mode', async () => {
+    const first = await planTool({ tool: 'docs_comments', arguments: { status: 'open', taskIds: ['31'] } })
+    expect(first.reads.map(r => r.filename)).toEqual(['docs/index.json'])
+    const second = await planTool({ tool: 'docs_comments', arguments: { status: 'open', taskIds: ['31'] }, snapshots: {
+      'docs/index.json': { content: JSON.stringify(index), id: 'index', etag: 'etag' },
+    } })
+    expect(second.reads.map(r => r.filename)).toEqual([
+      `docs/${primary}/review.json`, `docs/${primary}/response.json`,
+      `docs/${linked}/review.json`, `docs/${linked}/response.json`,
+    ])
+  })
+
+  it('rejects invalid arguments and incomplete or invalid review data', async () => {
+    const { g, run } = fixture()
+    for (const args of [{}, { status: 'resolved' }, { status: 'open', since: '2026-02-30T00:00:00Z' }, { status: 'open', taskIds: ['x'] }, { status: 'open', taskIds: null }, { status: 'open', extra: 1 }]) {
+      await expect(run(args)).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    }
+    g.files.delete(`docs/${linked}/response.json`)
+    await expect(run({ status: 'open' })).rejects.toMatchObject({ code: 'DOCS_DATA' })
+    g.put(`docs/${linked}/response.json`, JSON.stringify({ ...JSON.parse(response({})), rev: 3 }))
+    await expect(run({ status: 'open' })).rejects.toMatchObject({ code: 'DOCS_DATA' })
+    g.put(`docs/${linked}/response.json`, response({}))
+    g.put(`docs/${linked}/review.json`, review({ c_bad: comment('bad', { reviewId: 'rv_missing' }) }))
+    await expect(run({ status: 'open' })).rejects.toMatchObject({ code: 'DOCS_DATA' })
+    g.files.delete('docs/index.json')
+    await expect(run({ status: 'open' })).rejects.toMatchObject({ code: 'DOCS_DISABLED' })
+  })
+
+  it('exposes the read-only operation in direct and broker MCP', async () => {
+    const { client } = fixture()
+    const direct = protocol({ client })
+    const list = await direct({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    expect(list.result.tools.find(t => t.name === 'docs_comments')).toMatchObject({
+      annotations: { readOnlyHint: true }, inputSchema: { required: ['status'] },
+    })
+    const reply = await direct({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'docs_comments', arguments: { status: 'open' } } })
+    expect(reply.result.structuredContent.result).toHaveLength(4)
+    const broker = await protocol({ brokerMode: true })({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
+    expect(broker.result.tools[0].inputSchema.properties.tool.enum).toContain('docs_comments')
   })
 })

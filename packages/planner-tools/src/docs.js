@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import {
-  docPath, historyPath, parseDoc, parseDocHeader, extractDocLinks, deriveDocState, responsePath, reviewPath,
+  docPath, historyPath, parseDoc, parseDocHeader, extractDocLinks, deriveDocState, commentStatus, responsePath, reviewPath,
   validateIndexText, validateResponseText, validateReviewText, reviewSet,
 } from '../../docs-core/src/index.js'
 import {
@@ -190,6 +190,60 @@ function taskIdArg(value) {
   const id = typeof value === 'number' ? String(value) : value
   requireValue(typeof id === 'string' && /^\d{1,6}$/.test(id.trim()), 'taskId must be a task number such as "356" (use find_tasks to look it up).')
   return String(Number(id.trim()))
+}
+
+// ── docs_comments ──────────────────────────────────────────────────────────
+
+export const docsComments = {
+  readOnly: true,
+  needs: () => [DOCS_INDEX],
+  compute(args, snapshots) {
+    requireValue(Object.keys(args).every(key => ['status', 'since', 'taskIds'].includes(key)), 'docs_comments accepts only status, since and taskIds.')
+    requireValue(args.status === 'open', 'status must be "open".')
+    let since = -Infinity
+    if (args.since !== undefined) {
+      requireValue(typeof args.since === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(args.since), 'since must be a UTC timestamp such as 2026-10-21T17:00:00Z.')
+      since = Date.parse(args.since)
+      requireValue(Number.isFinite(since) && new Date(since).toISOString().slice(0, 19) === args.since.slice(0, 19), 'since must be a valid UTC timestamp.')
+    }
+    let taskIds
+    if (args.taskIds !== undefined) {
+      requireValue(Array.isArray(args.taskIds), 'taskIds must be an array of task numbers.')
+      taskIds = [...new Set(args.taskIds.map(taskIdArg))]
+      requireValue(taskIds.every(id => id !== '0'), 'taskIds must contain positive task numbers.')
+    }
+    const index = requireDocs(snapshots)
+    const tasks = taskIds ?? Object.keys(index.tasks)
+    const sets = tasks.filter(id => index.tasks[id]).map(id => [id, reviewSet(index, index.tasks[id], 3)])
+    const files = [...new Set(sets.flatMap(([, ids]) => ids.flatMap(id => [reviewPath(id), responsePath(id)])))]
+    if (files.some(name => !isReadable(name))) throw new ToolError('DOCS_DATA', 'Docs index contains a document ID outside the readable path policy.')
+    prefetch(snapshots, files)
+    const result = []
+    for (const [taskId, ids] of sets) {
+      for (const docId of ids) {
+        let review
+        let response
+        try {
+          review = validateReviewText(snapshots[reviewPath(docId)].content)
+          response = validateResponseText(snapshots[responsePath(docId)].content)
+          if (response.rev !== index.docs[docId].rev) throw new Error('response revision does not match the Docs index')
+          for (const [commentId, comment] of Object.entries(review.comments)) {
+            if (!review.reviews[comment.reviewId]) throw new Error(`${commentId} references a missing review`)
+          }
+          if (response.ackedReview && !review.reviews[response.ackedReview]) throw new Error('ackedReview references a missing review')
+        } catch (error) {
+          throw new ToolError('DOCS_DATA', `Docs review data for ${docId} is invalid (${error.message}).`)
+        }
+        for (const [commentId, comment] of Object.entries(review.comments)) {
+          const state = commentStatus(comment, response.dispositions[commentId])
+          if ((state === 'open' || state === 'needs-you') && Date.parse(comment.createdAt) >= since) {
+            result.push({ taskId, docId, rev: comment.rev, commentId, quote: comment.anchor.quote, intent: comment.intent, body: comment.body, createdAt: comment.createdAt })
+          }
+        }
+      }
+    }
+    return result
+  },
 }
 
 // ── docs_read ──────────────────────────────────────────────────────────────
