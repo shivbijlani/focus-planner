@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DOCS_LIMITS, docPath, reviewPath } from '../../packages/docs-core/src/index.js'
+import { DOCS_LIMITS, docPath, reviewPath, mergeReviewRecords } from '../../packages/docs-core/src/index.js'
 
 const { files } = vi.hoisted(() => ({ files: {} }))
 const provider = vi.hoisted(() => ({ current: null }))
@@ -9,7 +9,7 @@ vi.mock('../storage/storage.js', () => ({
   getActiveProvider: () => provider.current,
 }))
 
-import { draftKey, loadDrafts, saveDrafts, markRead, updateReview, validateReviewSet } from './docsStore.js'
+import { draftKey, loadDrafts, saveDrafts, loadReviewSummary, markRead, updateReview, validateReviewSet } from './docsStore.js'
 
 const at = '2026-10-01T12:00:00Z'
 const primaryId = 'd-primary001'
@@ -31,7 +31,9 @@ function docText(id, title, body) {
 
 describe('Docs storage readers', () => {
   beforeEach(() => {
-    provider.current = null
+    provider.current = {
+      listDir: async dir => Object.keys(files).filter(name => name.startsWith(`${dir}/`)).map(name => name.slice(dir.length + 1)),
+    }
     for (const key of Object.keys(files)) delete files[key]
   })
 
@@ -50,6 +52,16 @@ describe('Docs storage readers', () => {
       return review
     }, { signal: controller.signal })).rejects.toThrow()
     expect(files[reviewPath(primaryId)]).toBeUndefined()
+  })
+
+  it('reads legacy Docs without writing records on a read-only source', async () => {
+    provider.current.docsRecordsReadOnly = true
+    files[`docs/${primaryId}/response.json`] = JSON.stringify({
+      version: 1, rev: 1, revisions: [{ rev: 1, at, summary: 'First' }], dispositions: {},
+    })
+    expect((await loadReviewSummary(primaryId)).review.comments).toEqual({})
+    expect(Object.keys(files)).toEqual([`docs/${primaryId}/response.json`])
+    await expect(markRead(primaryId, 1)).rejects.toThrow('cannot safely write')
   })
 
   describe('Scoped Docs drafts', () => {
@@ -121,10 +133,10 @@ describe('Docs storage readers', () => {
   it('marks each opened revision read without moving readRev backwards', async () => {
     const path = reviewPath(primaryId)
     await markRead(primaryId, 2)
-    expect(JSON.parse(files[path]).readRev).toBe(2)
     await markRead(primaryId, 4)
-    expect(JSON.parse(files[path]).readRev).toBe(4)
     await markRead(primaryId, 3)
-    expect(JSON.parse(files[path]).readRev).toBe(4)
+    expect(files[path]).toBeUndefined()
+    const records = Object.entries(files).map(([name, content]) => ({ name: name.split('/').at(-1), content }))
+    expect((await mergeReviewRecords(null, records)).readRev).toBe(4)
   })
 })

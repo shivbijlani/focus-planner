@@ -6,6 +6,7 @@
 import { PLAN_FILE, COMPLETED_FILE } from '../config/branding.js'
 import { scaffoldAgentsDoc } from '../config/agentsDoc.js'
 import { scaffoldAgentGate } from '../config/agentGate.js'
+import { uploadCreateOnly } from '../../packages/folder-sync/src/providers/oneDrive.js'
 
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
 const AUTH_ENDPOINT = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
@@ -119,6 +120,11 @@ export class OneDriveProvider {
     const parts = path.split('/')
     if (parts.length > 1) {
       await this._ensureSubfolder(parts.slice(0, -1).join('/'))
+    }
+    if (/^docs\/d-[a-z0-9]{6,40}\/(?:review|disposition|publication)-record-[a-f0-9]{64}\.json$/.test(path)) {
+      const result = await uploadCreateOnly(this._token, path, content)
+      if (result.conflict && await this.read(path) !== content) throw new Error(`Docs record conflict at ${path}`)
+      return result
     }
     const url = `${APPROOT}:/${path}:/content`
     const headers = { ...this._authHeader(), 'Content-Type': 'text/plain; charset=utf-8' }

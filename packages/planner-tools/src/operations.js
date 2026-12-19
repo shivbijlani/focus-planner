@@ -40,7 +40,7 @@ import { ToolError, requireValue } from './errors.js'
 import { BOARD, BOARD_SIDECAR, COMPLETED, JOURNAL_DIR, TASK_SETTINGS, journalPath } from './paths.js'
 import { docsComments, docsRead, makeDocsPublish } from './docs.js'
 
-export const VERSION = '1.1.0'
+export const VERSION = '1.2.0'
 
 // ── Input validation ────────────────────────────────────────────────────────
 

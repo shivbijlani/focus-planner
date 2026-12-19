@@ -6,6 +6,7 @@ import { enqueue } from './queue.js'
 import { createSyncEngine } from './engine.js'
 import { readLocalSnapshot, saveLocalReplica } from './localReplica.js'
 import { mdTableCodec } from './codecs/mdTable.js'
+import { mergeReviewRecords, reviewRecords } from '../../docs-core/src/reviewRecords.js'
 
 const clouds = vi.hoisted(() => new Map())
 const makeProvider = vi.hoisted(() => id => ({
@@ -22,6 +23,13 @@ const makeProvider = vi.hoisted(() => id => ({
   async writeRemote(_provider, name, content) {
     const cloud = clouds.get(id)
     if (cloud.onWrite) await cloud.onWrite(name)
+    cloud.writes.push(name)
+    cloud.files.set(name, content)
+    return { mtime: Date.now() }
+  },
+  async createOnly(_provider, name, content) {
+    const cloud = clouds.get(id)
+    if (cloud.files.has(name)) return { conflict: true }
     cloud.writes.push(name)
     cloud.files.set(name, content)
     return { mtime: Date.now() }
@@ -65,6 +73,18 @@ async function cycle(order = ['onedrive', 'google-drive']) {
   await work
 }
 
+async function barrier(mode, paths = []) {
+  let work
+  let reply
+  events.get('message')({
+    data: { type: 'docs-barrier', provider: { id: 'onedrive' }, mode, paths },
+    ports: [{ postMessage: result => { reply = result } }],
+    waitUntil: promise => { work = promise },
+  })
+  await work
+  return reply
+}
+
 function device(initial = {}) {
   const files = new Map(Object.entries(initial))
   return {
@@ -105,7 +125,28 @@ afterEach(() => {
 })
 
 describe('actual service worker: device + OneDrive + Google Drive', () => {
-  it('merges stale local Docs reviews with remote comments before pushing', async () => {
+  it('does not mirror private Docs migration backups into other sync targets', async () => {
+    const name = 'docs-backup-20261218T120000Z-task609.sync.json'
+    clouds.get('onedrive').files.set(name, 'backup snapshot')
+    await cycle()
+    await cycle()
+    expect((await readLocalSnapshot(name)).content).toBeNull()
+    expect(clouds.get('google-drive').files.has(name)).toBe(false)
+  })
+
+  it('continues pulling unrelated files when a Docs conflict blocks a push', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.files.set('docs/index.json', 'remote index')
+    cloud.files.set('note.md', 'remote note')
+    await saveLocalReplica('docs/index.json', 'local index')
+    await enqueue('docs/index.json')
+    await cycle(['onedrive'])
+    expect((await readLocalSnapshot('note.md')).content).toBe('remote note')
+    expect(cloud.files.get('docs/index.json')).toBe('remote index')
+    expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'error' })
+  })
+
+  it('preserves both stale local and remote Docs comments in immutable records', async () => {
     const name = 'docs/d-abcdef/review.json'
     const cloud = clouds.get('onedrive')
     const makeReview = id => JSON.stringify({
@@ -118,7 +159,138 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     await saveLocalReplica(name, makeReview('local'))
     await enqueue(name)
     await cycle(['onedrive'])
-    expect(Object.keys(JSON.parse(cloud.files.get(name)).comments).sort()).toEqual(['c_local', 'c_remote'])
+    expect(cloud.files.get(name)).toBe(makeReview('remote'))
+    const records = [...cloud.files].filter(([path]) => path.includes('/review-record-'))
+      .map(([path, content]) => ({ name: path.split('/').at(-1), content }))
+    const review = await mergeReviewRecords(cloud.files.get(name), records)
+    expect(Object.keys(review.comments).sort()).toEqual(['c_local', 'c_remote'])
+    cloud.files.set(name, makeReview('local'))
+    const afterStaleWrite = await mergeReviewRecords(cloud.files.get(name), records)
+    expect(Object.keys(afterStaleWrite.comments).sort()).toEqual(['c_local', 'c_remote'])
+  })
+
+  it('acknowledges a Docs pull only after the remote content reaches the mirror', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.files.set('docs/index.json', 'new index')
+    await saveLocalReplica('docs/index.json', 'old index')
+    const result = await barrier('pull')
+    expect(result).toMatchObject({ ok: true, changed: ['docs/index.json'] })
+    expect((await readLocalSnapshot('docs/index.json')).content).toBe('new index')
+  })
+
+  it('resolves the engine barrier only after applying the mirror to the active store', async () => {
+    const values = new Map([['folder-sync:intended-providers', '["onedrive"]']])
+    vi.stubGlobal('localStorage', {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+    })
+
+    vi.stubGlobal('navigator', { serviceWorker: {
+      addEventListener: () => {},
+      getRegistrations: async () => [{ scope: 'https://example.test/folder-sync/', active: {
+        postMessage: (data, ports = []) => events.get('message')({ data, ports, waitUntil: () => {} }),
+      } }],
+    } })
+    const local = device({ 'docs/index.json': 'old index' })
+    const engine = createSyncEngine({ localAdapter: local, providers: [{ id: 'onedrive' }], deferLocalInit: true, redirectUri: '' })
+    await engine.initLocal()
+    clouds.get('onedrive').files.set('docs/index.json', 'new index')
+    let release, entered
+    const writing = new Promise(resolve => { entered = resolve })
+    const blocked = new Promise(resolve => { release = resolve })
+    local.writeFile = async (name, content) => { entered(); await blocked; local.files.set(name, content) }
+    let settled = false
+    const pulling = engine.docsBarrier('onedrive', 'pull').then(value => { settled = true; return value })
+    await writing
+    expect(settled).toBe(false)
+    release()
+    await pulling
+    expect(local.files.get('docs/index.json')).toBe('new index')
+  })
+
+  it('does not apply an in-flight Docs pull to a different active source', async () => {
+    const values = new Map([['folder-sync:intended-providers', '["onedrive"]']])
+    vi.stubGlobal('localStorage', { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) })
+    let remoteUpdate
+    vi.stubGlobal('navigator', { serviceWorker: {
+      addEventListener: (_type, listener) => { remoteUpdate = listener },
+      getRegistrations: async () => [{ scope: 'https://example.test/folder-sync/', active: {
+        postMessage: (data, ports = []) => events.get('message')({ data, ports, waitUntil: () => {} }),
+      } }],
+    } })
+    const a = device({ 'docs/index.json': 'same old index' })
+    const b = device({ 'docs/index.json': 'same old index' })
+    let active = a
+    const adapter = {
+      ...a,
+      sourceIdentity: () => active,
+      sourceKey: () => active === a ? 'source-a' : 'source-b',
+      readFile: name => active.readFile(name),
+      writeFile: (name, content) => active.writeFile(name, content),
+      deleteFile: name => active.deleteFile(name),
+      listFiles: () => active.listFiles(),
+    }
+    const engine = createSyncEngine({ localAdapter: adapter, providers: [{ id: 'onedrive' }], deferLocalInit: true, redirectUri: '' })
+    await engine.initLocal()
+    const cloud = clouds.get('onedrive')
+    cloud.files.set('docs/index.json', 'new account A index')
+    let release, entered
+    const reading = new Promise(resolve => { entered = resolve })
+    const blocked = new Promise(resolve => { release = resolve })
+    cloud.onRead = async () => { entered(); await blocked }
+    const pulling = engine.docsBarrier('onedrive', 'pull')
+    await reading
+    active = b
+    release()
+    await expect(pulling).rejects.toThrow('storage source changed')
+    expect(b.files.get('docs/index.json')).toBe('same old index')
+    await remoteUpdate({ data: { type: 'remote-update', name: 'docs/index.json' } })
+    expect(b.files.get('docs/index.json')).toBe('same old index')
+    const restarted = createSyncEngine({ localAdapter: adapter, providers: [{ id: 'onedrive' }], deferLocalInit: true, redirectUri: '' })
+    await restarted.initLocal()
+    await remoteUpdate({ data: { type: 'remote-update', name: 'docs/index.json' } })
+    expect(b.files.get('docs/index.json')).toBe('same old index')
+  })
+
+  it('reports an explicit failure instead of acknowledging a failed pull', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.files.set('docs/index.json', 'new index')
+    cloud.error = new Error('network failed')
+    expect(await barrier('pull')).toMatchObject({ ok: false, error: 'network failed' })
+  })
+
+  it('serializes concurrent Docs barriers', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.files.set('docs/index.json', 'remote index')
+    let release, entered
+    const reading = new Promise(resolve => { entered = resolve })
+    const blocked = new Promise(resolve => { release = resolve })
+    let reads = 0
+    cloud.onRead = async () => {
+      reads++
+      if (reads === 1) { entered(); await blocked }
+    }
+    const first = barrier('pull')
+    await reading
+    const second = barrier('pull')
+    await Promise.resolve()
+    expect(reads).toBe(1)
+    release()
+    expect((await first).ok).toBe(true)
+    expect((await second).ok).toBe(true)
+    expect(reads).toBe(2)
+  })
+
+  it('pushes immutable records before acknowledging and rejects invalid records', async () => {
+    const review = JSON.stringify({ version: 1, readRev: 1, comments: {}, reviews: {} })
+    const [record] = await reviewRecords(review)
+    const name = `docs/d-abcdef/${record.name}`
+    await saveLocalReplica(name, record.content)
+    expect(await barrier('push', [name])).toMatchObject({ ok: true })
+    expect(clouds.get('onedrive').files.get(name)).toBe(record.content)
+    await saveLocalReplica(name, 'invalid')
+    expect(await barrier('push', [name])).toMatchObject({ ok: false })
+    expect(clouds.get('onedrive').files.get(name)).toBe(record.content)
   })
 
   it('resumes a large restore across bounded pull batches without losing downloaded progress', async () => {

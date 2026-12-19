@@ -10,7 +10,7 @@ const contentOf = entry => entry && !entry.deleted ? entry.content : null
 export const readAppliedContent = name => idbGet(STORE, `applied:${name}`)
 export const rememberAppliedContent = (name, content) => idbSet(STORE, `applied:${name}`, { content })
 
-export async function preserveLocalConflict(name, content) {
+export async function preserveLocalConflict(name, content, { sourceKey } = {}) {
   const suffix = `${fingerprint(content) >>> 0}-${content.length}`
   const conflictPath = `sync-conflicts/${name}.${suffix}.md`
   const existing = await idbGet(STORE, key(conflictPath))
@@ -20,9 +20,13 @@ export async function preserveLocalConflict(name, content) {
   if (!existing) {
     const saved = await idbCompareAndSet(STORE, [[key(conflictPath), undefined]], [
       [key(conflictPath), { content, mtime: Date.now() }],
+      ...(sourceKey ? [[`docs-owner:${conflictPath}`, sourceKey]] : []),
     ])
-    if (!saved) return preserveLocalConflict(name, content)
+    if (!saved) return preserveLocalConflict(name, content, { sourceKey })
     console.warn(`[folder-sync] preserved differing content in ${conflictPath}`)
+  } else if (sourceKey) {
+    const saved = await idbCompareAndSet(STORE, [[key(conflictPath), existing]], [[`docs-owner:${conflictPath}`, sourceKey]])
+    if (!saved) return preserveLocalConflict(name, content, { sourceKey })
   }
   return conflictPath
 }
@@ -36,12 +40,13 @@ export async function readLocalSnapshot(name) {
   return { file, sidecar, content: contentOf(file), rawSidecar: contentOf(sidecar) }
 }
 
-export async function commitLocalSnapshot(name, snapshot, content, sidecar) {
+export async function commitLocalSnapshot(name, snapshot, content, sidecar, { sourceKey } = {}) {
   const now = Date.now()
   const writes = [[key(name), content == null
     ? { deleted: true, mtime: now }
     : { content, mtime: now }]]
   const expected = [[key(name), snapshot.file]]
+  if (sourceKey) writes.push([`docs-owner:${name}`, sourceKey])
   if (RECORD_CODECS[name]) {
     expected.push([key(sidecarPath(name)), snapshot.sidecar])
     writes.push([key(sidecarPath(name)), { content: sidecar, mtime: now }])

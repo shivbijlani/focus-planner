@@ -63,4 +63,23 @@ describe('Docs storage policy', () => {
     expect(await bootStorage({ host: { docsAccountId: 'tenant/account' } }))
       .toMatchObject({ draftScope: { accountId: 'tenant/account', sourceId: 's1' }, warnings: [] })
   })
+
+  it('returns cached consumer storage before sync initialization finishes', async () => {
+    let finish
+    mocks.getSources.mockReturnValue([{ id: 's1', providerType: 'local-storage' }])
+    mocks.restoreSource.mockResolvedValue({})
+    mocks.registerSyncWorker.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const boot = await bootStorage()
+    expect(boot.syncEligible).toBe(true)
+    expect(mocks.restoreSyncTargets).not.toHaveBeenCalled()
+    finish()
+    await boot.syncReady
+    expect(mocks.restoreSyncTargets).toHaveBeenCalledOnce()
+  })
+
+  it('does not sync a failed source fallback into an unrelated OneDrive', async () => {
+    mocks.restoreSource.mockRejectedValue(new Error('Unavailable'))
+    const boot = await bootStorage()
+    expect(boot.syncEligible).toBe(false)
+  })
 })

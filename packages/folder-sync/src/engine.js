@@ -173,17 +173,25 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     return run
   }
 
-  function reconcileMirrorEntry(name) {
+  function reconcileMirrorEntry(name, verifySource = () => {}) {
     return exclusive(async () => {
+      verifySource()
       const rec = await idbGet(META_STORE, `local:${name}`)
       if (!rec) return 'skip'
+      const owner = await idbGet(META_STORE, `docs-owner:${name}`)
+      if (owner && localAdapter.sourceKey && localAdapter.sourceKey() !== owner) {
+        throw new Error(`Docs mirror belongs to a different storage source: ${name}`)
+      }
+      verifySource()
       const activeContent = await localAdapter.readFile(name)
       const applied = await readAppliedContent(name)
+      verifySource()
       // Divergence from the last copy we applied means the file was edited or
       // recovered externally. Import it instead of replaying older cached data.
       if (activeContent !== '' && activeContent != null &&
           activeContent !== rec.content && (!applied || activeContent !== applied.content)) {
         const merged = await saveLocalReplica(name, activeContent, { importing: true })
+        verifySource()
         if (merged !== activeContent) await localAdapter.writeFile(name, merged)
         await rememberAppliedContent(name, merged)
         await enqueue(name)
@@ -273,6 +281,69 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
       .filter(p => intended.has(p.id))
       .map(p => ({ id: p.id, clientId: p.clientId }))
     sw.postMessage({ type: 'sync', reason, providers: providerConfigs })
+  }
+
+  async function docsBarrier(providerId, mode, paths = []) {
+    const source = localAdapter.sourceIdentity?.()
+    const sourceKey = localAdapter.sourceKey?.()
+    const verifySource = () => {
+      if (localAdapter.sourceIdentity && localAdapter.sourceIdentity() !== source) {
+        throw new Error('Docs storage source changed during sync; retry in the current source')
+      }
+    }
+    await localReady
+    verifySource()
+    const provider = providerMap.get(providerId)
+    if (!provider || !readIntended().has(providerId)) throw new Error('Connect the Docs storage backup before syncing')
+    let legacySeeds
+    if (mode === 'pull' && sourceKey && localAdapter.listFiles) {
+      legacySeeds = {}
+      const names = await localAdapter.listFiles()
+      verifySource()
+      for (const name of names.filter(name => /^docs\/d-[a-z0-9]{6,40}\/review\.json$/.test(name))) {
+        legacySeeds[name] = await localAdapter.readFile(name)
+        verifySource()
+      }
+    }
+    const reg = await getSyncSwRegistration()
+    const sw = reg?.active
+    if (!sw) throw new Error('Docs sync worker is unavailable')
+    const channel = new MessageChannel()
+    let timer
+    const reply = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('Docs sync timed out; retry')), 180000)
+      channel.port1.onmessage = event => {
+        if (event.data?.ok) resolve(event.data)
+        else reject(new Error(event.data?.error || 'Docs sync failed'))
+      }
+      channel.port1.onmessageerror = () => reject(new Error('Invalid Docs sync response'))
+    })
+    try {
+      sw.postMessage({
+        type: 'docs-barrier',
+        provider: { id: provider.id, clientId: provider.clientId },
+        mode,
+        paths,
+        sourceKey,
+        legacySeeds,
+      }, [channel.port2])
+      const result = await reply
+      verifySource()
+      for (const name of result.changed || []) {
+        const before = await readLocalSnapshot(name)
+        verifySource()
+        await reconcileMirrorEntry(name, verifySource)
+        const after = await readLocalSnapshot(name)
+        const active = await localAdapter.readFile(name)
+        if (before.content !== after.content || (active ?? '') !== (after.content ?? '')) {
+          throw new Error(`Docs file changed while applying sync: ${name}`)
+        }
+      }
+      return result
+    } finally {
+      clearTimeout(timer)
+      channel.port1.close()
+    }
   }
 
   async function refreshConnectedFlags() {
@@ -502,6 +573,7 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     async syncNow() {
       await nudgeSW('manual')
     },
+    docsBarrier,
     async pendingFiles() {
       return peekAll()
     },

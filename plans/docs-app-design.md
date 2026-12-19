@@ -67,13 +67,26 @@ Focus Planner/
     index.json                ← publisher-owned registry (library listing, task → primary doc)
     d-7kx2m4/                 ← one folder per doc, stable id (survives renames/retitles)
       doc.md                  ← publisher-owned
-      response.json           ← publisher-owned (dispositions, revision log)
-      review.json             ← app-owned (user comments)
+      response.json           ← publisher-owned revision log and legacy dispositions
+      review.json             ← legacy review seed, never rewritten by new clients
+      review-record-<sha256>.json       ← immutable review item
+      disposition-record-<sha256>.json  ← immutable disposition
+      publication-record-<sha256>.json  ← committed revision ancestry
       history/r0004.md        ← publisher snapshots (version history, "what changed")
     d-9a1c0q/ …
 ```
 
-Single-writer files mean the agent and the user can never collide. The only multi-device case — phone and desktop both writing `review.json` — is a record merge by comment id (`folder-sync`).
+New clients union the legacy seed and content-addressed records, validate each
+record's hash, and idempotently import legacy entries as create-only records.
+OneDrive record creation uses upload sessions with `conflictBehavior=fail`; an
+existing same-name file is checked for identical content. Old clients can still
+race each other on the legacy seed before it is imported. Until old publishers
+are upgraded they cannot see records created by new clients.
+Disposition records become visible only after a publication marker is written
+following the revision and registry updates. Markers link to the previous
+publication, so an interrupted or overwritten publication cannot silently
+resolve a comment in a different revision. If the lineage is unavailable,
+the affected comments remain open.
 
 ### 4.1 `index.json`
 
@@ -113,6 +126,9 @@ See the [Mortgage options brief](doc:d-9a1c0q) for the numbers.
 - Links: `doc:<id>` for Docs, plus normal external links (old Google Docs stay reachable).
 
 ### 4.3 `review.json` (user → agent)
+
+Legacy seed format; new reviews are stored as individual immutable records and
+read as a union with this file.
 
 ```json
 {
@@ -256,7 +272,8 @@ fp-docs lint     --draft .\primary.md
 
 **Phase 3 — comments (L)**
 8. Selection pill (💬 / ✅), tap-hold fallback, comment sheet, Custom Highlight rendering.
-9. `review.json` store via providers with If-Match + folder-sync record merge.
+9. Legacy review seed plus immutable per-item records, imported and synchronized
+   without overwriting `review.json`.
 10. Comments panel (Open/Outdated/Resolved, reopen), Send-to-agent batching, dispositions shown inline.
 
 **Phase 4 — agent loop (M)**

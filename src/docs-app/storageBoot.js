@@ -43,20 +43,22 @@ export async function bootStorage({ host = {}, profile, signal } = {}) {
     signal?.throwIfAborted()
     storage.setActiveProvider(fallback)
   }
-  try {
+  const syncReady = (async () => {
     await storage.registerSyncWorker()
     signal?.throwIfAborted()
     await storage.restoreSyncTargets()
     signal?.throwIfAborted()
-  } catch (error) {
-    signal?.throwIfAborted()
-    if (!consumer) throw error
-    warnings.push(`Docs sync is unavailable: ${error.message}`)
-  }
+  })()
+  // Managed hosts require a working sync setup before Docs becomes usable.
+  // Consumers can read their cache while initialization finishes.
+  if (!consumer) await syncReady
+  else syncReady.catch(() => {})
   const accountId = host.docsAccountId || host.identity?.id || (consumer ? 'consumer-browser' : null)
   if (!accountId) throw new Error('Docs requires an account identity from its host')
+  const selectedSource = sources.find(source => source.id === activeId)
   return {
-    hasSources: sources.length > 0, activeId, warnings,
+    hasSources: sources.length > 0, activeId, warnings, syncReady,
+    syncEligible: activeId ? selectedSource?.providerType === storage.PROVIDERS.LOCAL_STORAGE : !selectedId,
     draftScope: { accountId, sourceId: activeId || 'browser-local' },
   }
 }

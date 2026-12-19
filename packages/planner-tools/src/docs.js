@@ -5,22 +5,21 @@
 // next revision with a disposition per comment, and leaves a journal pointer.
 //
 // Nothing here re-implements the Docs format. Every read and publish runs the
-// sanctioned publisher (`packages/docs-publisher`) and `docs-core`, unchanged,
-// against an in-memory view of the OneDrive files (`SnapshotIo`). The publish
-// becomes the exact set of files it would have written, which the normal plan
-// loop turns into conditional Graph PUTs (If-Match / If-None-Match: *). The
-// publisher's local process lock is replaced by those preconditions.
+// sanctioned publisher (`packages/docs-publisher`) and `docs-core`,
+// against an in-memory view of the OneDrive files (`SnapshotIo`). Immutable
+// review records use create-only upload sessions; publisher files use the
+// existing conditional Graph write path.
 import { createHash } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import {
   docPath, historyPath, parseDoc, parseDocHeader, extractDocLinks, deriveDocState, commentStatus, responsePath, reviewPath,
-  validateIndexText, validateResponseText, validateReviewText, reviewSet,
+  validateIndexText, validateResponseText, reviewSet, publicationRecord,
 } from '../../docs-core/src/index.js'
 import {
-  DocsPublisherError, publishUnlocked, readComments, readStatus,
+  DocsPublisherError, publishUnlocked, readComments, readStatus, readReview, readResponse,
 } from '../../docs-publisher/src/publisher.js'
 import { ToolError, requireValue } from './errors.js'
-import { DOCS_INDEX, isReadable, journalPath } from './paths.js'
+import { DOCS_INDEX, isDocsReviewRecord, isReadable, journalPath } from './paths.js'
 
 export const DOCS_APP_URL = 'https://plannermd.com/docs.html'
 const ROOT = '/planner'
@@ -77,13 +76,24 @@ export class SnapshotIo {
   }
 
   async readFile(file) {
-    const value = this.text(this.name(file))
+    const name = this.name(file)
+    const value = this.text(name)
+    if (this.missing.has(name)) throw new ToolError('NEEDS_READS', 'More files are needed.', [name])
     if (value == null) throw enoent(file)
     return Buffer.from(value, 'utf8')
   }
 
-  async writeFile(file, content) {
+  async writeFile(file, content, options = {}) {
     const name = this.name(file)
+    if (isDocsReviewRecord(name) && options.flag === 'wx') {
+      if (this.overlay.has(name) || this.snapshots[name]?.content != null) {
+        const error = new Error(`EEXIST: ${name}`)
+        error.code = 'EEXIST'
+        throw error
+      }
+      this.put(name, Buffer.isBuffer(content) ? content.toString('utf8') : String(content))
+      return
+    }
     if (!/\.tmp-/.test(name) && !/\.restore-/.test(name)) throw new ToolError('POLICY_DENIED', `Unexpected direct write to ${name}.`)
     this.temps.set(name, Buffer.isBuffer(content) ? content.toString('utf8') : String(content))
   }
@@ -104,6 +114,14 @@ export class SnapshotIo {
 
   async readdir(dir) {
     const name = `${this.name(dir).replace(/\/$/, '')}/`
+    if (/^docs\/d-[a-z0-9]{6,40}\/$/.test(name)) {
+      if (!Object.hasOwn(this.snapshots, name)) {
+        this.missing.add(name)
+        throw new ToolError('NEEDS_READS', 'More files are needed.', [name])
+      }
+      const created = this.order.filter(n => n.startsWith(name)).map(n => n.slice(name.length)).filter(n => !n.includes('/'))
+      return [...new Set([...(this.snapshots[name].names || []), ...created])]
+    }
     const created = this.order.filter(n => n.startsWith(name)).map(n => n.slice(name.length))
     const existing = (this.historyFilter?.(name) || []).filter(n => this.text(`${name}${n}`) != null)
     const names = [...new Set([...existing, ...created])]
@@ -197,7 +215,7 @@ function taskIdArg(value) {
 export const docsComments = {
   readOnly: true,
   needs: () => [DOCS_INDEX],
-  compute(args, snapshots) {
+  async compute(args, snapshots) {
     requireValue(Object.keys(args).every(key => ['status', 'since', 'taskIds'].includes(key)), 'docs_comments accepts only status, since and taskIds.')
     requireValue(args.status === 'open', 'status must be "open".')
     let since = -Infinity
@@ -218,20 +236,22 @@ export const docsComments = {
     const files = [...new Set(sets.flatMap(([, ids]) => ids.flatMap(id => [reviewPath(id), responsePath(id)])))]
     if (files.some(name => !isReadable(name))) throw new ToolError('DOCS_DATA', 'Docs index contains a document ID outside the readable path policy.')
     prefetch(snapshots, files)
+    const io = new SnapshotIo(snapshots)
     const result = []
     for (const [taskId, ids] of sets) {
       for (const docId of ids) {
         let review
         let response
         try {
-          review = validateReviewText(snapshots[reviewPath(docId)].content)
-          response = validateResponseText(snapshots[responsePath(docId)].content)
+          review = await readReview(ROOT, docId, io)
+          response = await readResponse(ROOT, docId, io)
           if (response.rev !== index.docs[docId].rev) throw new Error('response revision does not match the Docs index')
           for (const [commentId, comment] of Object.entries(review.comments)) {
             if (!review.reviews[comment.reviewId]) throw new Error(`${commentId} references a missing review`)
           }
           if (response.ackedReview && !review.reviews[response.ackedReview]) throw new Error('ackedReview references a missing review')
         } catch (error) {
+          needReads(io)
           throw new ToolError('DOCS_DATA', `Docs review data for ${docId} is invalid (${error.message}).`)
         }
         for (const [commentId, comment] of Object.entries(review.comments)) {
@@ -242,7 +262,8 @@ export const docsComments = {
         }
       }
     }
-    return result
+    needReads(io)
+    return { result, writes: io.changes().map(write => ({ ...write, purpose: 'Import legacy Docs review record' })) }
   },
 }
 
@@ -286,8 +307,9 @@ export const docsRead = {
         ...(includeDrafts ? { draft: draftSource(text), blocks: blockList(text) } : {}),
       }
     })
-    return {
+    const result = {
       taskId,
+      protocolVersion: 2,
       enabled: true,
       primary: status.primary ? { id: status.primary.id, title: status.primary.title, rev: status.primary.rev, url: docUrl(status.primary.id) } : null,
       journalWords: status.journal.words,
@@ -306,6 +328,7 @@ export const docsRead = {
       })),
       guidance: status.primary ? READ_GUIDANCE : 'This task has no Docs document yet. Create one with docs_publish (draft = the full catch-up, plus linked supporting drafts).',
     }
+    return { result, writes: io.changes().map(write => ({ ...write, purpose: 'Import legacy Docs review record' })) }
   },
 }
 
@@ -356,7 +379,7 @@ function dispositionsArg(value) {
  * without the index are rolled forward into the index. Anything else is left
  * for a human (DOCS_TORN), never guessed.
  */
-function repairTorn(io, index) {
+async function repairTorn(io, index) {
   let next = null
   for (const [id, entry] of Object.entries(index.docs)) {
     const docText = io.text(docPath(id))
@@ -374,7 +397,7 @@ function repairTorn(io, index) {
     }
     if (docRev === entry.rev + 1 && response.rev === entry.rev + 1) {
       const parsed = parseDoc(docText)
-      const review = validateReviewText(io.text(reviewPath(id)))
+      const review = await readReview(ROOT, id, io)
       const maxBlock = Math.max(0, ...parsed.blocks.map(b => Number(b.id.slice(1)) || 0))
       next = next || structuredClone(index)
       const repaired = {
@@ -407,20 +430,21 @@ function findOperation(io, index, taskId, operationId) {
 }
 
 /** Claim submitted reviews the agent is answering (the Docs app shows "Working"). */
-function acknowledgePending(io, index, primaryId) {
+async function acknowledgePending(io, index, primaryId) {
   for (const id of reviewSet(index, primaryId, 3)) {
     const reviewText = io.text(reviewPath(id))
     const responseText = io.text(responsePath(id))
     if (reviewText == null || responseText == null) continue
-    const review = validateReviewText(reviewText)
-    const response = validateResponseText(responseText)
+    const review = await readReview(ROOT, id, io)
+    const seed = validateResponseText(responseText)
+    const response = await readResponse(ROOT, id, io)
     const { pendingReviews } = deriveDocState({ entry: index.docs[id], review, response })
     if (!pendingReviews.length) continue
-    io.put(responsePath(id), `${JSON.stringify({ ...response, ackedReview: pendingReviews.at(-1) }, null, 2)}\n`)
+    io.put(responsePath(id), `${JSON.stringify({ ...seed, ackedReview: pendingReviews.at(-1) }, null, 2)}\n`)
   }
 }
 
-const WRITE_RANK = (name) => (/\/history\//.test(name) ? 0 : name.endsWith('/doc.md') ? 1 : name.endsWith('/response.json') ? 2 : name === DOCS_INDEX ? 3 : 4)
+const WRITE_RANK = (name) => (name.includes('/publication-record-') ? 5 : isDocsReviewRecord(name) ? 0 : /\/history\//.test(name) ? 1 : name.endsWith('/doc.md') ? 2 : name.endsWith('/response.json') ? 3 : name === DOCS_INDEX ? 4 : 6)
 
 export function makeDocsPublish({ appendJournal, operationIdArg, authorArg, timeZoneArg }) {
   return {
@@ -443,14 +467,27 @@ export function makeDocsPublish({ appendJournal, operationIdArg, authorArg, time
       const io = new SnapshotIo(snapshots, { historyFilter: historyOnlyCurrent(index0) })
       let result
       try {
-        const index = repairTorn(io, index0)
+        const index = await repairTorn(io, index0)
         const done = findOperation(io, index, taskId, operationId)
         if (done) {
+          for (const id of reviewSet(index, done.id, 3)) {
+            const text = io.text(responsePath(id))
+            if (text == null) continue
+            const revision = validateResponseText(text).revisions.find(item => item.op === operationId)
+            if (!revision) continue
+            const parent = validateResponseText(text).revisions.find(item => item.rev === revision.rev - 1)?.op || null
+            const marker = await publicationRecord(operationId, revision.rev, parent)
+            const name = `docs/${id}/${marker.name}`
+            const existing = io.text(name)
+            needReads(io)
+            if (existing == null) await io.writeFile(`${ROOT}/${name}`, marker.content, { flag: 'wx' })
+            else if (existing !== marker.content) throw new ToolError('DOCS_DATA', `Invalid publication record ${name}.`)
+          }
           result = { taskId, doc: done.id, rev: done.rev, url: docUrl(done.id), title: done.title, linked: [] }
         } else {
           if (primaryId) {
             requireValue(Number.isInteger(args.baseRev), 'baseRev is required when the task already has a Docs document: pass the primary rev from docs_read, so a newer revision is never overwritten.')
-            acknowledgePending(io, index, primaryId)
+            await acknowledgePending(io, index, primaryId)
           }
           const draft = args.draft == null
             ? (primaryId ? draftSource(io.text(docPath(primaryId)) ?? '') : null)

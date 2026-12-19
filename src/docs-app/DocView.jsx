@@ -3,10 +3,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { MarkdownBlocks } from '../markdown/MarkdownBlocks.jsx'
 import {
   parseDocHref, docHref, reanchor, commentStatus, changedBlockIds, outline, linkedFrom, newCommentId,
-  INTENT_META,
+  INTENT_META, newReviewId,
 } from '../../packages/docs-core/src/index.js'
+import * as storage from '../storage/storage.js'
 import {
   loadDoc, loadHistory, loadDrafts, legacyDraftNotice, saveDrafts, sendDrafts, markRead, reopen,
+  loadPendingSend, savePendingSend,
 } from './docsStore.js'
 import { selectionToAnchor, blockAnchor, blockTexts, rangeFor, paintHighlights, BLOCK_SEL } from './selection.js'
 import { CommentSheet, CommentsPanel, OutlineSheet, HistorySheet } from './Sheets.jsx'
@@ -55,14 +57,15 @@ function useIsWide() {
   return wide
 }
 
-export default function DocView({ docId, draftScope, index, route, onOpenDoc, onBack, reloadKey }) {
+export default function DocView({ docId, draftScope, index, route, onOpenDoc, onBack, reloadKey, syncState, refreshLatest }) {
   const [data, setData] = useState(null)
   const [loadError, setLoadError] = useState(null)
   const [initialDrafts] = useState(() => {
-    try { return { drafts: loadDrafts(docId, draftScope), notice: legacyDraftNotice(docId), error: null } }
+    try { return { drafts: loadDrafts(docId, draftScope), pending: loadPendingSend(docId, draftScope), notice: legacyDraftNotice(docId), error: null } }
     catch (error) { return { drafts: [], error: error.message } }
   })
   const [drafts, setDrafts] = useState(initialDrafts.drafts)
+  const [pendingSend, setPendingSend] = useState(initialDrafts.pending || null)
   const [draftError, setDraftError] = useState(initialDrafts.error)
   const [storageError, setStorageError] = useState(null)
   const [baseline, setBaseline] = useState(null) // { readRev, changed:Set }
@@ -73,6 +76,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   const [menuOpen, setMenuOpen] = useState(false)
   const [toast, setToast] = useState(null)
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
   const [currentBlockId, setCurrentBlockId] = useState(null)
   const articleRef = useRef(null)
   const markedReadRef = useRef(false)
@@ -124,7 +128,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   const rev = data ? (data.parsed.header?.rev ?? data.response.rev) : 0
   const shown = viewing ? viewing.parsed : data?.parsed
   const changed = useMemo(() => (viewing ? viewing.changed : baseline?.changed || new Set()), [viewing, baseline])
-  const readOnly = !!viewing
+  const readOnly = !!viewing || !!pendingSend
   const currentBlock = shown?.blocks.find((b) => b.id === currentBlockId) || shown?.blocks[0]
   const onBlockFocus = useCallback((e) => setCurrentBlockId(e.currentTarget.dataset.block), [])
   const focusBlock = (body) => {
@@ -321,19 +325,46 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   }
 
   const doSend = async () => {
-    if (!drafts.length || sending) return
+    if ((!drafts.length && !pendingSend) || sendingRef.current || draftError) return
+    if (syncState !== 'synced') return
+    sendingRef.current = true
     setSending(true)
     try {
-      const { review } = await sendDrafts(docId, drafts, rev, { signal: operationsRef.current?.signal })
-      setData((d) => ({ ...d, review }))
-      const n = drafts.length
-      setDrafts([])
-      flash(`Sent ${n} comment${n === 1 ? '' : 's'} to the agent`)
+      let pending = pendingSend
+      const latestIndex = await refreshLatest()
+      const latest = await loadDoc(docId, latestIndex)
+      const latestRev = latest.parsed.header?.rev ?? latest.response.rev
+      const toSend = pending?.drafts || drafts
+      if (latestRev !== (pending?.rev ?? rev) || latest.text !== data.text || toSend.some(draft => draft.rev !== latestRev)) {
+        throw new Error('The document changed. Review the latest revision before sending or retrying.')
+      }
+      if (!pending?.paths) {
+        if (!pending) {
+          const now = Date.now()
+          pending = { drafts: toSend, rev, now, reviewId: newReviewId(now), paths: null }
+          savePendingSend(docId, draftScope, pending)
+          setPendingSend(pending)
+        }
+        const { review, paths } = await sendDrafts(docId, pending.drafts, pending.rev, {
+          signal: operationsRef.current?.signal, now: pending.now, reviewId: pending.reviewId,
+        })
+        pending = { ...pending, paths }
+        savePendingSend(docId, draftScope, pending)
+        setPendingSend(pending)
+        setData((d) => ({ ...d, review }))
+      }
+      await storage.syncDocs('push', pending.paths)
+      savePendingSend(docId, draftScope, null)
+      setPendingSend(null)
+      const sentIds = new Set(pending.drafts.map(draft => draft.id))
+      const n = pending.drafts.length
+      setDrafts(ds => ds.filter(draft => !sentIds.has(draft.id)))
+      flash(`Synced ${n} comment${n === 1 ? '' : 's'} for the agent`)
       setStorageError(null)
     } catch (e) {
       setStorageError(`Couldn't send: ${e?.message || e}`)
-      flash(`Couldn't send: ${e?.message || e}`)
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -538,7 +569,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
         </footer>
       </article>
 
-      {drafts.length > 0 && !viewing && (!sheet || (wide && sheet.type === 'comments')) && (
+      {(drafts.length > 0 || pendingSend) && !viewing && (!sheet || (wide && sheet.type === 'comments')) && (
         <div className="dv-sendbar" onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
@@ -546,8 +577,18 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
           }
         }}>
           <span>{drafts.length} draft{drafts.length === 1 ? '' : 's'} on this device</span>
-          <button type="button" className="dx-btn dx-btn-primary" onClick={doSend} disabled={sending}>
-            {sending ? 'Sending…' : `Send to agent (${drafts.length})`}
+          {pendingSend && <span>Queued comments may still sync. Drafts stay on this device.</span>}
+          {pendingSend && <button type="button" className="dx-btn" disabled={sending} onClick={() => {
+            try {
+              savePendingSend(docId, draftScope, null)
+              setPendingSend(null)
+              setStorageError(null)
+            } catch (error) {
+              setStorageError(`Couldn't unlock drafts: ${error?.message || error}`)
+            }
+          }}>Unlock drafts</button>}
+          <button type="button" className="dx-btn dx-btn-primary" onClick={doSend} disabled={sending || !!draftError || syncState !== 'synced'}>
+            {sending ? 'Sending...' : pendingSend ? 'Retry sending' : `Send to agent (${drafts.length})`}
           </button>
         </div>
       )}
@@ -581,9 +622,14 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
             else setSheet((s) => ({ ...s, focusId: it.id }))
             setTimeout(() => scrollToBlock(it.goBlock || it.placed?.block || it.anchor?.block), 60)
           }}
-          onEdit={(it) => setSheet({ type: 'comment', anchor: it.anchor, editId: it.id })}
-          onReopen={async (it) => {
+          onEdit={pendingSend ? null : (it) => setSheet({ type: 'comment', anchor: it.anchor, editId: it.id })}
+          onReopen={pendingSend || syncState !== 'synced' ? null : async (it) => {
             try {
+              const latestIndex = await refreshLatest()
+              const latest = await loadDoc(docId, latestIndex)
+              if ((latest.parsed.header?.rev ?? latest.response.rev) !== rev || latest.text !== data.text) {
+                throw new Error('The document changed. Review the latest revision before reopening.')
+              }
               const review = await reopen(docId, it.id, rev, { signal: operationsRef.current?.signal })
               setData((d) => ({ ...d, review }))
               flash('Reopened — the agent will see it on the next review')

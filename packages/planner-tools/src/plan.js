@@ -9,7 +9,7 @@
 // the very same requests through `runTool`. One planning path, two executors.
 import { OPERATIONS } from './operations.js'
 import { ToolError, requireValue } from './errors.js'
-import { assertReadable, assertWritable, encodePath, isListing } from './paths.js'
+import { assertReadable, assertWritable, encodePath, isDocsReviewRecord, isListing } from './paths.js'
 
 export const GRAPH = 'https://graph.microsoft.com/v1.0'
 export const APPROOT = `${GRAPH}/me/drive/special/approot`
@@ -17,7 +17,7 @@ export const MAX_ATTEMPTS = 6
 
 const READ_FILE_INSTRUCTIONS = 'GET this URL through the secure Graph broker (Authorization substituted on egress). From the JSON take "id", "eTag" and "@microsoft.graph.downloadUrl"; download that URL WITHOUT any Authorization header; then GET the metadata URL again and use the content only if id and eTag are unchanged (otherwise repeat). Supply snapshots[filename] = {"content": <UTF-8 text>, "id": ..., "etag": ...}. Only a confirmed HTTP 404 becomes {"content": null, "id": null, "etag": null}.'
 const READ_LIST_INSTRUCTIONS = 'GET this URL through the secure Graph broker and follow every "@odata.nextLink". Supply snapshots[<this filename, ending in "/">] = {"names": [every value[].name]}. A confirmed HTTP 404 becomes {"names": []}.'
-const AFTER_WRITE = 'Execute the writes in order, each exactly as given (UTF-8 body, keep If-Match / If-None-Match). Stop at the first non-2xx response. Afterwards, whatever happened (success, 409, 412, timeout), discard ALL snapshots, read again and call this tool again with the same tool, arguments and operationId. Only state "already_applied" means the change is saved. On 401/403 stop and ask the user to reconnect; never retry without the precondition headers.'
+const AFTER_WRITE = 'Execute the writes in order, each exactly as given. For CREATE_ONLY_UPLOAD, POST the session request and PUT bytes to its returned uploadUrl without Authorization. For conditional PUTs keep If-Match / If-None-Match. Stop at the first non-2xx response. Afterwards, whatever happened (success, 409, 412, timeout), discard ALL snapshots, read again and call this tool again with the same tool, arguments and operationId. Only state "already_applied" or "read_complete" means the operation is verified. On 401/403 stop and ask the user to reconnect; never retry without the precondition headers.'
 
 function readRequest(name) {
   assertReadable(name)
@@ -29,6 +29,15 @@ function readRequest(name) {
 
 export function writeRequest(name, body, snapshot) {
   assertWritable(name)
+  if (isDocsReviewRecord(name)) {
+    requireValue(!snapshot?.id, `Docs review record ${name} already exists and must not be overwritten.`)
+    return {
+      method: 'CREATE_ONLY_UPLOAD',
+      url: `${APPROOT}:/${encodePath(name)}:/createUploadSession`,
+      body,
+      instructions: 'POST this URL with {"item":{"@microsoft.graph.conflictBehavior":"fail"}} and Authorization; PUT the UTF-8 bytes to the returned uploadUrl without Authorization using Content-Range, then re-read and re-plan. Never replace an existing record.',
+    }
+  }
   if (snapshot?.id) {
     requireValue(typeof snapshot.etag === 'string' && snapshot.etag, `Snapshot ${name} has an id but no eTag.`)
     return {
@@ -91,11 +100,8 @@ export async function planTool(request, { now = Date.now() } = {}) {
 
   let computed
   try {
-    computed = op.readOnly
-      ? { result: op.compute(args, snapshots, { now }), writes: [] }
-      : op.compute(args, snapshots, { now })
-    if (computed && typeof computed.then === 'function') computed = await computed
-    if (op.readOnly && computed?.result && typeof computed.result.then === 'function') computed = { ...computed, result: await computed.result }
+    computed = await op.compute(args, snapshots, { now })
+    if (op.readOnly && !Array.isArray(computed?.writes)) computed = { result: computed, writes: [] }
   } catch (error) {
     // Operations that discover what to read as they go (Docs) ask for more files this way.
     if (error instanceof ToolError && error.code === 'NEEDS_READS') {
@@ -103,7 +109,7 @@ export async function planTool(request, { now = Date.now() } = {}) {
     }
     throw error
   }
-  if (op.readOnly) return { state: 'read_complete', tool, result: computed.result }
+  if (op.readOnly && !computed.writes.length) return { state: 'read_complete', tool, result: computed.result }
   if (!computed.writes.length) {
     return { state: 'already_applied', tool, result: computed.result, guidance: computed.appliedGuidance || 'Verified on OneDrive. You may report this change as saved.' }
   }

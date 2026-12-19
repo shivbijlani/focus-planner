@@ -1,5 +1,5 @@
 // Docs app shell: storage boot + hash routing (library, #/d/<id>?block=&comment=).
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as storage from '../storage/storage.js'
 import { parseRoute, docHref } from '../../packages/docs-core/src/index.js'
 import { bootStorage as defaultBootStorage } from '#planner/docs-bootstrap'
@@ -23,6 +23,8 @@ function DocsSession({ host, bootStorage }) {
   const [indexError, setIndexError] = useState(null)
   const [route, setRoute] = useState(() => parseRoute(window.location.hash))
   const [reloadKey, setReloadKey] = useState(0)
+  const [sync, setSync] = useState({ state: 'syncing' })
+  const syncGeneration = useRef(0)
 
   useEffect(() => {
     let cancelled = false
@@ -63,6 +65,34 @@ function DocsSession({ host, bootStorage }) {
     return () => window.removeEventListener('hashchange', on)
   }, [])
 
+  const refreshLatest = useCallback(async () => {
+    const generation = ++syncGeneration.current
+    setSync({ state: 'syncing' })
+    try {
+      await boot?.syncReady
+      if (!boot?.syncEligible) throw new Error('Select Browser Storage connected to OneDrive to sync Docs.')
+      const result = await storage.syncDocs('pull')
+      const next = await loadIndex()
+      if (generation === syncGeneration.current) {
+        setIndex(next)
+        setIndexError(null)
+        setReloadKey(key => key + 1)
+        setSync({ state: 'synced', conflicts: result.conflicts })
+      }
+      return next
+    } catch (error) {
+      if (generation === syncGeneration.current) setSync({ state: 'stale', error: error.message || String(error) })
+      throw error
+    }
+  }, [boot])
+
+  useEffect(() => {
+    if (!boot || boot.error) return undefined
+    const generation = syncGeneration
+    refreshLatest().catch(() => {})
+    return () => { generation.current++ }
+  }, [boot, route.view, route.docId, refreshLatest])
+
   // In-app back stack: doc: links push history entries; back pops them.
   const openDoc = useCallback((id, block) => {
     const depth = Number(sessionStorage.getItem('fp-docs-depth') || 0)
@@ -100,8 +130,13 @@ function DocsSession({ host, bootStorage }) {
 
   return <>
     {boot.warnings?.map((warning) => <div className="dx-boot-warning" role="alert" key={warning}>{warning}</div>)}
+    {sync.state !== 'synced' && <div className="dx-boot-warning" role="status">
+      {sync.state === 'syncing' ? 'Syncing latest...' : `Reading cached Docs. Sync failed: ${sync.error}`}
+      {sync.state === 'stale' && <> <button type="button" className="dx-link-btn" onClick={() => refreshLatest().catch(() => {})}>Retry sync</button></>}
+    </div>}
+    {sync.conflicts?.length > 0 && <div className="dx-boot-warning" role="alert">Local Docs changes were saved as conflict copies before syncing.</div>}
     {route.view === 'doc'
-      ? <DocView key={`${draftScopeKey(boot.draftScope)}:${route.docId}`} draftScope={boot.draftScope} docId={route.docId} index={index} route={route} onOpenDoc={openDoc} onBack={goBack} reloadKey={reloadKey} />
+      ? <DocView key={`${draftScopeKey(boot.draftScope)}:${route.docId}`} draftScope={boot.draftScope} docId={route.docId} index={index} route={route} onOpenDoc={openDoc} onBack={goBack} reloadKey={reloadKey} syncState={sync.state} refreshLatest={refreshLatest} />
       : <Library key={draftScopeKey(boot.draftScope)} draftScope={boot.draftScope} index={index} onOpenDoc={openDoc} plannerHref={plannerUrl()} reloadKey={reloadKey} />}
   </>
 }

@@ -19,6 +19,8 @@ before extracting. Entry point after `tar -xzf`:
 
 Available tools: `find_tasks`, `get_task`, `add_task`, `set_priority`, `move_task`,
 `append_journal`, `set_todo`, `complete_task`, `docs_read`, and `docs_publish`.
+The source branch also implements `docs_comments`, but it is not in the pinned
+1.1.0 release.
 
 ## Docs review loop
 

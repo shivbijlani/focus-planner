@@ -105,10 +105,9 @@ export function newReviewId(now = Date.now()) { return `rv_${now.toString(36)}${
  * Turn on-device drafts into one submitted review and merge it into `review`.
  * Returns { review, reviewId }. Drafts must carry { id, anchor, intent, body, createdAt }.
  */
-export function submitDrafts(review, drafts, { rev, now = Date.now() } = {}) {
+export function submitDrafts(review, drafts, { rev, now = Date.now(), reviewId = newReviewId(now) } = {}) {
   const base = review || emptyReview()
   if (!drafts?.length) return { review: base, reviewId: null }
-  const reviewId = newReviewId(now)
   const iso = new Date(now).toISOString()
   const incoming = emptyReview()
   drafts.forEach((d, i) => {

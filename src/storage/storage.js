@@ -67,6 +67,8 @@ const GOOGLE_CLIENT_ID = import.meta.env?.VITE_GOOGLE_CLIENT_ID
 // mirror the SW pulls from, and the app's own reads all hit one source of truth.
 const localAdapter = {
   id: 'planner-local',
+  sourceIdentity: () => _provider,
+  sourceKey: () => localStorage.getItem('fp-active-source') || 'browser-local',
   async init() { return true },
   async isReady() { return _provider != null },
   async getFolderName() {
@@ -258,6 +260,10 @@ export async function disconnectSyncTarget(targetId) {
 
 export async function syncNow() {
   return getEngine().syncNow()
+}
+
+export async function syncDocs(mode, paths = []) {
+  return getEngine().docsBarrier('onedrive', mode, paths)
 }
 
 export function onLocalChange(listener) {

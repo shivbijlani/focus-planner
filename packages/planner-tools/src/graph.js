@@ -5,7 +5,7 @@
 // only requests produced by planTool, and only against files the guardrail
 // allowlist permits, keyed by the item IDs this client itself read.
 import { ToolError } from './errors.js'
-import { assertWritable } from './paths.js'
+import { assertWritable, encodePath, isDocsReviewRecord } from './paths.js'
 import { APPROOT, GRAPH } from './plan.js'
 
 export function graphClient({ getAccessToken, fetchImpl = fetch }) {
@@ -66,6 +66,33 @@ export function graphClient({ getAccessToken, fetchImpl = fetch }) {
     read: (read) => (read.kind === 'listing' ? readListing(read) : readFile(read)),
     async write(filename, request) {
       assertWritable(filename)
+      if (isDocsReviewRecord(filename)) {
+        const url = `${APPROOT}:/${encodePath(filename)}:/createUploadSession`
+        if (request.method !== 'CREATE_ONLY_UPLOAD' || request.url !== url || typeof request.body !== 'string') {
+          throw new ToolError('POLICY_DENIED', 'Docs records require a create-only upload session.')
+        }
+        const session = await call(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'fail' } }),
+        })
+        if (session.status === 409 || session.status === 412) return session.status
+        if (!session.ok) throw new ToolError('ONEDRIVE_ERROR', `OneDrive returned HTTP ${session.status} creating a record session.`)
+        const { uploadUrl } = await session.json()
+        let parsed
+        try { parsed = new URL(uploadUrl) } catch { throw new ToolError('INVALID_RESPONSE', 'Invalid upload session URL.') }
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new ToolError('INVALID_RESPONSE', 'Invalid upload session URL.')
+        const bytes = Buffer.from(request.body, 'utf8')
+        if (!bytes.length) throw new ToolError('INVALID_INPUT', 'A Docs review record cannot be empty.')
+        let response
+        try {
+          response = await fetchImpl(uploadUrl, {
+            method: 'PUT', headers: { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }, body: bytes,
+          })
+        } catch { throw new ToolError('NETWORK_ERROR', 'OneDrive upload failed; re-read before retrying.') }
+        if (response.status === 409 || response.status === 412) return response.status
+        if (response.status !== 200 && response.status !== 201) throw new ToolError('ONEDRIVE_ERROR', `OneDrive returned HTTP ${response.status} uploading a record.`)
+        return response.status
+      }
       const byId = request.url.match(/^https:\/\/graph\.microsoft\.com\/v1\.0\/me\/drive\/items\/([^/]+)\/content$/)
       const byPath = request.url.startsWith(`${APPROOT}:/`)
       if (byId ? itemNames.get(decodeURIComponent(byId[1])) !== filename : !byPath) {

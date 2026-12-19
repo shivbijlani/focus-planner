@@ -22,6 +22,8 @@ const DOC_ID = 'd-[a-z0-9]{6,40}'
 export const DOCS_INDEX = 'docs/index.json'
 const DOCS_PUBLISHED_RE = new RegExp(`^docs/${DOC_ID}/(?:doc\\.md|response\\.json|history/r\\d{4,6}\\.md)$`)
 const DOCS_REVIEW_RE = new RegExp(`^docs/${DOC_ID}/review\\.json$`)
+const DOCS_RECORD_RE = new RegExp(`^docs/${DOC_ID}/(?:review|disposition|publication)-record-[a-f0-9]{64}\\.json$`)
+const DOCS_DIR_RE = new RegExp(`^docs/${DOC_ID}/$`)
 const DOCS_HISTORY_DIR_RE = new RegExp(`^docs/${DOC_ID}/history/$`)
 
 export function journalPath(taskId) {
@@ -29,16 +31,20 @@ export function journalPath(taskId) {
 }
 
 export function isListing(name) {
-  return name === JOURNAL_DIR || DOCS_HISTORY_DIR_RE.test(name)
+  return name === JOURNAL_DIR || DOCS_HISTORY_DIR_RE.test(name) || DOCS_DIR_RE.test(name)
 }
 
 export function isReadable(name) {
   return [BOARD, BOARD_SIDECAR, COMPLETED, TASK_SETTINGS, JOURNAL_DIR, DOCS_INDEX].includes(name) || JOURNAL_RE.test(name) ||
-    DOCS_PUBLISHED_RE.test(name) || DOCS_REVIEW_RE.test(name) || DOCS_HISTORY_DIR_RE.test(name)
+    DOCS_PUBLISHED_RE.test(name) || DOCS_REVIEW_RE.test(name) || DOCS_RECORD_RE.test(name) || DOCS_HISTORY_DIR_RE.test(name) || DOCS_DIR_RE.test(name)
 }
 
 export function isWritable(name) {
-  return [BOARD, BOARD_SIDECAR, COMPLETED, DOCS_INDEX].includes(name) || JOURNAL_RE.test(name) || DOCS_PUBLISHED_RE.test(name)
+  return [BOARD, BOARD_SIDECAR, COMPLETED, DOCS_INDEX].includes(name) || JOURNAL_RE.test(name) || DOCS_PUBLISHED_RE.test(name) || DOCS_RECORD_RE.test(name)
+}
+
+export function isDocsReviewRecord(name) {
+  return DOCS_RECORD_RE.test(name)
 }
 
 export function assertReadable(name) {

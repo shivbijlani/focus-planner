@@ -211,7 +211,7 @@ mark.hl-docs-focus { background: var(--dx-hl-focus); color: inherit; }
    the Docs pane, so an embedding host's sidebar/footer is never covered. */
 .dv.has-sendbar { padding-bottom: 0; }
 .dv-sendbar {
-  position: sticky; bottom: 0; margin-top: 40px; z-index: 40; display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  position: sticky; bottom: 0; margin-top: 40px; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between;
   padding: 10px 16px calc(10px + var(--dx-safe-bottom)); background: rgba(255,255,255,.96); border-top: 1px solid var(--dx-line);
   backdrop-filter: blur(8px); font-size: 14px; color: var(--dx-ink-2);
 }

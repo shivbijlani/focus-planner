@@ -8,7 +8,10 @@ import { loadDoc, loadHistory, saveDrafts, sendDrafts } from './docsStore.js'
 vi.mock('./docsStore.js', () => ({
   loadDoc: vi.fn(), loadHistory: vi.fn(), loadDrafts: () => [], legacyDraftNotice: () => null,
   saveDrafts: vi.fn(), sendDrafts: vi.fn(), markRead: vi.fn(), reopen: vi.fn(),
+  loadPendingSend: () => null, savePendingSend: vi.fn(),
 }))
+vi.mock('../storage/storage.js', () => ({ syncDocs: vi.fn() }))
+import { syncDocs } from '../storage/storage.js'
 
 const parsed = {
   title: 'Keyboard fixture', header: { rev: 2 },
@@ -16,13 +19,14 @@ const parsed = {
     id: `b${i + 1}`, kind: 'paragraph', lines: [text],
   })),
 }
-const review = { readRev: 2, comments: {} }
+const review = { version: 1, readRev: 2, comments: {}, reviews: {} }
 const scope = { accountId: 'test', sourceId: 'fixture' }
 const blocks = () => [...document.querySelectorAll('[data-block]')]
 const key = (target, value, modifiers = {}) => fireEvent.keyDown(target, { key: value, ...modifiers })
 const lastDrafts = () => saveDrafts.mock.calls.at(-1)[1]
-async function open() {
-  render(<DocView docId="d-keyboard" draftScope={scope} index={{ docs: {} }} onBack={vi.fn()} onOpenDoc={vi.fn()} />)
+async function open(props = {}) {
+  render(<DocView docId="d-keyboard" draftScope={scope} index={{ docs: {} }} onBack={vi.fn()} onOpenDoc={vi.fn()}
+    syncState="synced" refreshLatest={vi.fn(async () => ({ docs: {} }))} {...props} />)
   await screen.findByRole('article')
   act(() => blocks()[0].focus())
 }
@@ -30,10 +34,11 @@ async function open() {
 beforeEach(() => {
   vi.clearAllMocks()
   loadDoc.mockResolvedValue({
-    parsed, review, response: { rev: 2, dispositions: {}, revisions: [{ rev: 1 }, { rev: 2 }] },
+    parsed, review, text: 'revision 2', response: { rev: 2, dispositions: {}, revisions: [{ rev: 1 }, { rev: 2 }] },
   })
   loadHistory.mockResolvedValue({ ...parsed, header: { rev: 1 } })
-  sendDrafts.mockResolvedValue({ review })
+  sendDrafts.mockResolvedValue({ review, paths: ['docs/d-keyboard/review-record-test.json'] })
+  syncDocs.mockResolvedValue({})
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   window.scrollTo = vi.fn()
 })
@@ -147,6 +152,51 @@ describe('Docs keyboard commenting', () => {
     expect(sendDrafts).not.toHaveBeenCalled()
     key(send, 'Enter', { [modifier]: true })
     await waitFor(() => expect(sendDrafts).toHaveBeenCalledOnce())
+  })
+
+  it('blocks sending while freshness is unknown', async () => {
+    await open({ syncState: 'syncing' })
+    key(blocks()[0], 'a')
+    expect(screen.getByRole('button', { name: /Send to agent/ }).disabled).toBe(true)
+    expect(sendDrafts).not.toHaveBeenCalled()
+  })
+
+  it('does not send an anchor when the document changed during the freshness check', async () => {
+    await open()
+    key(blocks()[0], 'a')
+    loadDoc.mockResolvedValueOnce({ text: 'revision 3', parsed: { ...parsed, header: { rev: 3 } }, review, response: { rev: 3 } })
+    fireEvent.click(screen.getByRole('button', { name: /Send to agent/ }))
+    await screen.findByText(/document changed/i)
+    expect(sendDrafts).not.toHaveBeenCalled()
+  })
+
+  it('pushes immediately and retries a failed push without recreating the review', async () => {
+    await open()
+    key(blocks()[0], 'a')
+    syncDocs.mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByRole('button', { name: /Send to agent/ }))
+    const retry = await screen.findByRole('button', { name: 'Retry sending' })
+    await waitFor(() => expect(retry.disabled).toBe(false))
+    expect(screen.getByText(/Couldn't send: offline/)).toBeTruthy()
+    fireEvent.click(retry)
+    await waitFor(() => expect(syncDocs).toHaveBeenCalledTimes(2))
+    expect(sendDrafts).toHaveBeenCalledOnce()
+  })
+
+  it('does not retry a pending send against a newer revision', async () => {
+    await open()
+    key(blocks()[0], 'a')
+    syncDocs.mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByRole('button', { name: /Send to agent/ }))
+    const retry = await screen.findByRole('button', { name: 'Retry sending' })
+    await waitFor(() => expect(retry.disabled).toBe(false))
+    loadDoc.mockResolvedValueOnce({ text: 'revision 3', parsed: { ...parsed, header: { rev: 3 } }, review, response: { rev: 3 } })
+    fireEvent.click(retry)
+    await screen.findByText(/document changed/i)
+    expect(syncDocs).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock drafts' }))
+    expect(screen.getByRole('button', { name: /Send to agent/ })).toBeTruthy()
+    expect(lastDrafts()).toHaveLength(1)
   })
 
   it('does not enable block shortcuts or tab stops in a historical read-only revision', async () => {

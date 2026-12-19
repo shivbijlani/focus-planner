@@ -11,6 +11,8 @@ import {
   validateIndexText, validateResponseText, validateReviewText as validateCoreReviewText, DOCS_LIMITS, fencedLineMask,
   commentStatus, reanchor,
   deriveDocState, splitLines, walkVisibleLines,
+  mergeReviewRecords, reviewRecords, isReviewRecord, serializeReview,
+  dispositionRecords, mergeDispositionRecords, isDispositionRecord, isPublicationRecord, publicationRecord,
 } from '@focus/docs-core'
 import { acquireLock, releaseLock } from './lock.js'
 
@@ -238,6 +240,60 @@ async function readFileText(root, relative, io = fs.promises) {
   }
 }
 
+export async function readReview(root, id, io = fs.promises) {
+  const legacyText = await readFileText(root, reviewPath(id), io)
+  let legacy
+  try { legacy = validateReviewText(legacyText) } catch (error) {
+    if (error instanceof DocsPublisherError) throw error
+    fail('D09 data', error.message, `repair docs/${id}/review.json`)
+  }
+  const dir = path.join(root, 'docs', id)
+  let names
+  try { names = await io.readdir(dir) } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    names = []
+  }
+  const records = await Promise.all(names.filter(isReviewRecord).map(async name => ({
+    name,
+    content: await readFileText(root, `docs/${id}/${name}`, io),
+  })))
+  const merged = await mergeReviewRecords(legacyText, records)
+  await importRecords(root, id, io, records, await reviewRecords(serializeReview(legacy)))
+  return merged
+}
+
+async function importRecords(root, id, io, existing, incoming) {
+  const known = new Set(existing.map(record => record.name))
+  const dir = path.join(root, 'docs', id)
+  for (const record of incoming) {
+    if (known.has(record.name)) continue
+    const filename = path.join(dir, record.name)
+    try { await io.writeFile(filename, record.content, { flag: 'wx' }) } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      const current = await readFileText(root, `docs/${id}/${record.name}`, io)
+      if (current !== record.content) throw new Error(`Docs record conflict at ${filename}`)
+    }
+  }
+}
+
+export async function readResponse(root, id, io = fs.promises) {
+  const text = await readFileText(root, responsePath(id), io)
+  const response = validateResponseText(text)
+  const dir = path.join(root, 'docs', id)
+  let names
+  try { names = await io.readdir(dir) } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    names = []
+  }
+  const records = await Promise.all(names.filter(name => isDispositionRecord(name) || isPublicationRecord(name)).map(async name => ({
+    name,
+    content: await readFileText(root, `docs/${id}/${name}`, io),
+  })))
+  const merged = await mergeDispositionRecords(response, records)
+  await importRecords(root, id, io, records, await dispositionRecords(response))
+  return merged
+}
+
 function validateLinks(links, index, creatingId = null) {
   for (const id of links) {
     if (!index.docs[id] && id !== creatingId) {
@@ -319,11 +375,10 @@ export async function lintDraft({ draft, root, io = fs.promises, checkLinks = fa
   for (const id of reviewSet(traversalIndex, traversalId, 3).slice(1)) {
     const text = await readFileText(root, docPath(id), io)
     if (!text) fail('D04 link', `linked document ${id} is missing`, 'publish the target or remove the link')
-    const responseText = await readFileText(root, responsePath(id), io)
     try {
-      const response = validateResponseText(responseText)
+      const response = await readResponse(root, id, io)
       validateDocText(text, { docId: id, entry: index.docs[id], response })
-      validateReviewText(await readFileText(root, reviewPath(id), io))
+      await readReview(root, id, io)
     } catch (error) {
       if (/D07 size/.test(error.message)) fail('D07 size', error.message, 'reduce the linked data; do not truncate it')
       fail('D09 data', error.message, `repair docs/${id} before linting`)
@@ -464,12 +519,9 @@ async function ensureReviewSetSize(root, index, primaryId, io, pending = new Map
     const staged = pending.get(id)
     const text = staged?.docText ?? await readFileText(root, docPath(id), io)
     if (!text) fail('D04 link', `linked document ${id} is missing`, 'publish the target or remove the link')
-    const responseText = staged
-      ? JSON.stringify(staged.response)
-      : await readFileText(root, responsePath(id), io)
     let response
     try {
-      response = validateResponseText(responseText)
+      response = staged ? staged.response : await readResponse(root, id, io)
       validateDocText(text, { docId: id, entry: index.docs[id], response })
     } catch (error) {
       if (/D07 size/.test(error.message)) fail('D07 size', error.message, `reduce docs/${id}`)
@@ -479,9 +531,8 @@ async function ensureReviewSetSize(root, index, primaryId, io, pending = new Map
     if (total > DOCS_LIMITS.reviewSetBytes) {
       fail('D07 size', `task review set exceeds ${DOCS_LIMITS.reviewSetBytes} bytes`, 'reduce the draft or linked documents')
     }
-    const reviewText = await readFileText(root, reviewPath(id), io)
     try {
-      validateReviewText(reviewText)
+      await readReview(root, id, io)
     } catch (error) {
       if (/D07 size/.test(error.message)) {
         fail('D07 size', error.message, 'reduce review.json; do not truncate it')
@@ -520,6 +571,7 @@ export async function publishUnlocked({
   if (operation !== undefined && (typeof operation !== 'string' || !/^[A-Za-z0-9:_-]{16,120}$/.test(operation))) {
     fail('D09 data', 'operation must be 16-120 characters of letters, digits, ":", "_" or "-"', 'pass a stable operation id')
   }
+  const publicationId = operation || `publish-${randomBytes(16).toString('hex')}`
   if (!Number.isSafeInteger(Number(task)) || Number(task) < 1) {
     fail('D08 binding', 'task must be a positive integer', 'pass --task N')
   }
@@ -626,6 +678,7 @@ export async function publishUnlocked({
     const oldEntry = target.existing ? oldIndex.docs[target.id] : null
     let oldDocText = null
     let oldResponse = null
+    let legacyDispositions = {}
     let oldParsed = null
     let historySnapshot = null
     if (oldEntry) {
@@ -635,7 +688,8 @@ export async function publishUnlocked({
         fail('D09 data', `published files for ${target.id} are incomplete`, 'restore doc.md and response.json from a complete revision')
       }
       try {
-        oldResponse = validateResponseText(responseText)
+        legacyDispositions = validateResponseText(responseText).dispositions
+        oldResponse = await readResponse(root, target.id, io)
         detectExistingEdit(oldDocText, target.id, oldEntry, oldResponse)
         const publishedSnapshot = await readFileText(root, historyPath(target.id, oldEntry.rev), io)
         if (publishedSnapshot && publishedSnapshot !== oldDocText) {
@@ -702,13 +756,13 @@ export async function publishUnlocked({
       version: 1,
       rev: nextRev,
       revisions: [
-        { rev: nextRev, at: published, summary: summary.trim(), ...(operation ? { op: operation } : {}) },
+        { rev: nextRev, at: published, summary: summary.trim(), op: publicationId },
         ...(oldResponse?.revisions || []),
       ].slice(0, 20),
       dispositions: oldResponse?.dispositions || {},
       ackedReview: oldResponse?.ackedReview ?? null,
     }
-    pending.set(target.id, { docText, response, entry, oldDocText, oldEntry, historySnapshot })
+    pending.set(target.id, { docText, response, entry, oldDocText, oldEntry, historySnapshot, legacyDispositions, parentPublication: oldResponse?.revisions?.find(revision => revision.rev === oldResponse.rev)?.op || null })
     output.push({ id: target.id, rev: nextRev, blocks, index: nextIndex, docText, response })
     if (oldDocText) {
       historyWrites.push({ path: path.join(root, historyPath(target.id, oldEntry.rev)), content: historySnapshot || oldDocText })
@@ -737,7 +791,7 @@ export async function publishUnlocked({
       if (!reviewIds.has(docId) || !staged || supplied.has(key)) {
         fail('D05 disposition', `invalid, duplicate, or unpublished disposition ${key}`, 'include the supporting draft and its base revision')
       }
-      const review = validateReviewText(await readFileText(root, reviewPath(docId), io))
+      const review = await readReview(root, docId, io)
       if (!review.comments[disposition.id]) fail('D05 disposition', `unknown comment ${key}`, 'read fp-docs comments first')
       const blocks = parseDoc(staged.docText).blocks
       const pointers = (disposition.blocks || []).map((pointer) => {
@@ -757,7 +811,7 @@ export async function publishUnlocked({
       supplied.add(key)
     }
     for (const docId of reviewIds) {
-      const review = validateReviewText(await readFileText(root, reviewPath(docId), io))
+      const review = await readReview(root, docId, io)
       const staged = pending.get(docId)
       const response = staged?.response || validateResponseText(await readFileText(root, responsePath(docId), io))
       assertReviewBinding(review, response, docId)
@@ -792,6 +846,10 @@ export async function publishUnlocked({
     await ensureReviewSetSize(root, nextIndex, primaryId, io, pending)
   }
 
+  for (const target of allDrafts) {
+    const staged = pending.get(target.id)
+    await importRecords(root, target.id, io, [], await dispositionRecords(staged.response, { publicationId, onlyRev: staged.response.rev }))
+  }
   const changes = [
     ...historyWrites,
     ...allDrafts.map((target) => ({
@@ -800,11 +858,18 @@ export async function publishUnlocked({
     })),
     ...allDrafts.map((target) => ({
       path: path.join(root, responsePath(target.id)),
-      content: `${JSON.stringify(pending.get(target.id).response, null, 2)}\n`,
+      content: `${JSON.stringify({
+        ...pending.get(target.id).response,
+        dispositions: pending.get(target.id).legacyDispositions,
+      }, null, 2)}\n`,
     })),
     { path: path.join(root, 'docs/index.json'), content: encodeIndex(nextIndex) },
   ]
   await writeAtomically(changes, { io })
+  for (const target of allDrafts) {
+    const staged = pending.get(target.id)
+    await importRecords(root, target.id, io, [], [await publicationRecord(publicationId, staged.response.rev, staged.parentPublication)])
+  }
   for (const target of allDrafts) await trimHistory(root, target.id, io)
   return { ...output[0], linked: output.slice(1) }
 }
@@ -839,14 +904,12 @@ async function readStatusWithIndex({ root, task, io = fs.promises, threshold } =
   if (primaryId) {
     for (const id of reviewSet(index, primaryId, 3)) {
       const entry = index.docs[id]
-      const [docText, reviewText, responseText] = await Promise.all([
+      const [docText, review, response] = await Promise.all([
         readFileText(root, docPath(id), io),
-        readFileText(root, reviewPath(id), io),
-        readFileText(root, responsePath(id), io),
+        readReview(root, id, io),
+        readResponse(root, id, io),
       ])
       try {
-        const review = validateReviewText(reviewText)
-        const response = validateResponseText(responseText)
         assertReviewBinding(review, response, id)
         if (!docText) fail('D04 link', `linked document ${id} is missing`, 'publish the target or remove the link')
         validateDocText(docText, { docId: id, entry, response })
@@ -960,15 +1023,13 @@ export async function readComments({ root, task, io = fs.promises } = {}) {
   let reviewSetBytes = 0
   for (const id of reviewSet(index, primaryId, 3)) {
     const entry = index.docs[id]
-    const [docText, reviewText, responseText] = await Promise.all([
+    const [docText, review, response] = await Promise.all([
       readFileText(root, docPath(id), io),
-      readFileText(root, reviewPath(id), io),
-      readFileText(root, responsePath(id), io),
+      readReview(root, id, io),
+      readResponse(root, id, io),
     ])
     try {
       if (!docText) fail('D04 link', `linked document ${id} is missing`, 'publish the target or remove the link')
-      const review = validateReviewText(reviewText)
-      const response = validateResponseText(responseText)
       assertReviewBinding(review, response, id)
       const parsed = validateDocText(docText, { docId: id, entry, response })
       reviewSetBytes += docBodyByteLength(docText)
@@ -1017,7 +1078,7 @@ export async function acknowledgeReviewUnlocked({ root, task, review: reviewId, 
   const matches = []
   for (const entry of status.docs) {
     if (doc && doc !== entry.id) continue
-    const review = validateReviewText(await readFileText(root, reviewPath(entry.id), io))
+    const review = await readReview(root, entry.id, io)
     if (review.reviews[reviewId]) matches.push(entry)
   }
   if (matches.length !== 1) {

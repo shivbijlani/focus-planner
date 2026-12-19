@@ -115,8 +115,8 @@ export function CommentsPanel({ items, side, initialTab = 'open', focusId, onClo
               </div>
             )}
             <div className="dx-comment-actions">
-              {it.status === 'draft' && <button type="button" className="dx-link-btn" onClick={() => onEdit(it)}>Edit</button>}
-              {it.group === 'resolved' && <button type="button" className="dx-link-btn" onClick={() => onReopen(it)}>Reopen</button>}
+              {it.status === 'draft' && onEdit && <button type="button" className="dx-link-btn" onClick={() => onEdit(it)}>Edit</button>}
+              {it.group === 'resolved' && onReopen && <button type="button" className="dx-link-btn" onClick={() => onReopen(it)}>Reopen</button>}
             </div>
           </li>
         ))}

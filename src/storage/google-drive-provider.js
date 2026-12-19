@@ -32,6 +32,15 @@ export class GoogleDriveProvider {
 
   folderName() { return `Google Drive/${this._folder}` }
 
+  get docsRecordsReadOnly() { return true }
+
+  async listDir(dir) {
+    await this._ensureToken()
+    const folderId = await this._resolveFolderId(dir)
+    if (!folderId) return null
+    return (await this._listFolder(folderId)).map(item => item.name)
+  }
+
   setFolder(name) {
     this._folder = name
     localStorage.setItem(FOLDER_KEY, name)

@@ -36,6 +36,7 @@ export function oneDriveProvider({ clientId }) {
     listRemote,
     readRemote,
     writeRemote,
+    createOnly,
     deleteRemote,
     refresh: (refreshToken) => refresh(clientId, refreshToken),
   }
@@ -185,6 +186,7 @@ async function readRemote(providerConfig, filename) {
   const token = await ensureToken(providerConfig)
   const res = await fetch(`${APPROOT}:/${encodePath(filename)}:/content`, {
     headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
   })
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`OneDrive read failed: ${res.status}`)
@@ -201,6 +203,39 @@ async function writeRemote(providerConfig, filename, contents) {
   if (!res.ok) throw new Error(`OneDrive write failed: ${res.status}`)
   const data = await res.json()
   return { mtime: new Date(data.lastModifiedDateTime).getTime() }
+}
+
+// Unlike the small-file PUT endpoint, an upload session documents conflict
+// detection when another item with the same name is created during the upload.
+async function createOnly(providerConfig, filename, contents) {
+  const token = await ensureToken(providerConfig)
+  return uploadCreateOnly(token, filename, contents)
+}
+
+export async function uploadCreateOnly(token, filename, contents) {
+  const url = `${APPROOT}:/${encodePath(filename)}:/createUploadSession`
+  const session = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'fail' } }),
+  })
+  if (session.status === 409 || session.status === 412) return { conflict: true }
+  if (!session.ok) throw new Error(`OneDrive create session failed: ${session.status}`)
+  const { uploadUrl } = await session.json()
+  if (typeof uploadUrl !== 'string' || !uploadUrl.startsWith('https://')) {
+    throw new Error('OneDrive returned an invalid upload session URL')
+  }
+  const bytes = new TextEncoder().encode(contents)
+  if (!bytes.length) throw new Error('Cannot create an empty Docs record')
+  const upload = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` },
+    body: bytes,
+  })
+  if (upload.status === 409 || upload.status === 412) return { conflict: true }
+  if (upload.status !== 200 && upload.status !== 201) throw new Error(`OneDrive record upload failed: ${upload.status}`)
+  const item = await upload.json()
+  return { mtime: new Date(item.lastModifiedDateTime).getTime() }
 }
 
 async function deleteRemote(providerConfig, filename) {

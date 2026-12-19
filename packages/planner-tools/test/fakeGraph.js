@@ -12,9 +12,10 @@ export function fakeGraph(initial = {}) {
     files.set(path, { id, etag: `"{${id}},${++seq}"`, content })
   }
   for (const [path, content] of Object.entries(initial)) put(path, content)
-  const state = { calls: [], beforeWrite: null }
+  const state = { calls: [], beforeWrite: null, failUpload: null }
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   const byId = (id) => [...files.entries()].find(([, f]) => f.id === id)
+  const uploads = new Map()
 
   async function fetchImpl(url, init = {}) {
     const method = init.method || 'GET'
@@ -22,6 +23,14 @@ export function fakeGraph(initial = {}) {
     if (url.startsWith('https://download.example/')) {
       const entry = byId(decodeURIComponent(url.slice('https://download.example/'.length)))
       return entry ? new Response(entry[1].content, { status: 200 }) : new Response('', { status: 404 })
+    }
+    if (url.startsWith('https://upload.example/')) {
+      const path = uploads.get(url)
+      if (!path) return json({}, 404)
+      if (state.failUpload?.(path)) return json({ error: 'injected' }, 503)
+      if (files.has(path)) return json({ error: 'nameAlreadyExists' }, 409)
+      put(path, Buffer.from(init.body).toString('utf8'))
+      return json({ id: files.get(path).id }, 201)
     }
     if (!init.headers?.Authorization?.startsWith('Bearer ')) return json({ error: 'unauthenticated' }, 401)
     if (method === 'PUT' && state.beforeWrite) {
@@ -40,11 +49,26 @@ export function fakeGraph(initial = {}) {
     if (!url.startsWith(`${APPROOT}:/`)) return json({}, 400)
     const rest = url.slice(`${APPROOT}:/`.length)
     const [pathPart] = rest.split('?')
+    if (pathPart.endsWith(':/createUploadSession') && method === 'POST') {
+      const path = decodeURIComponent(pathPart.slice(0, -':/createUploadSession'.length))
+      if (JSON.parse(init.body).item['@microsoft.graph.conflictBehavior'] !== 'fail') return json({}, 400)
+      if (files.has(path)) return json({ error: 'nameAlreadyExists' }, 409)
+      const uploadUrl = `https://upload.example/${++seq}`
+      uploads.set(uploadUrl, path)
+      return json({ uploadUrl })
+    }
     if (pathPart.endsWith(':/children')) {
       const dir = decodeURIComponent(pathPart.slice(0, -':/children'.length))
-      const names = [...files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1))
-      if (!names.length) return json({}, 404)
-      return json({ value: names.map(name => ({ name })) })
+      const entries = new Map()
+      for (const [path, file] of files) {
+        if (!path.startsWith(`${dir}/`)) continue
+        const rest = path.slice(dir.length + 1)
+        const [name, ...children] = rest.split('/')
+        if (children.length) entries.set(name, { name, folder: {} })
+        else entries.set(name, { name, id: file.id, eTag: file.etag, file: {} })
+      }
+      if (!entries.size) return json({}, 404)
+      return json({ value: [...entries.values()] })
     }
     if (pathPart.endsWith(':/content') && method === 'PUT') {
       const path = decodeURIComponent(pathPart.slice(0, -':/content'.length))
