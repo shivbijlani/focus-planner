@@ -83,6 +83,28 @@ describe('read-only Docs recovery export', () => {
       .rejects.toThrow('changed during export')
   })
 
+  it('does not imply a fence against an old tab writing after export', async () => {
+    const indexedDb = new IDBFactory()
+    await seed(indexedDb, 'focus-planner', { files: [['docs/index.json', 'before']] })
+    const local = storage({})
+    const exported = await collectDocsRecoveryExport({ indexedDb, local, origin: 'https://plannermd.com' })
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDb.open('focus-planner')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('files', 'readwrite')
+      tx.objectStore('files').put('edited after export', 'docs/index.json')
+      tx.oncomplete = resolve
+      tx.onerror = () => reject(tx.error)
+    })
+    db.close()
+    const current = await collectDocsRecoveryExport({ indexedDb, local, origin: 'https://plannermd.com' })
+    expect(exported.data.files).toEqual([['docs/index.json', 'before']])
+    expect(current.data.files).toEqual([['docs/index.json', 'edited after export']])
+  })
+
   it('refuses malformed pending metadata rather than dropping it', async () => {
     const indexedDb = new IDBFactory()
     await seed(indexedDb, 'folder-sync', { meta: [['pending:onedrive', 'corrupt']], queue: [] })

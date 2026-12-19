@@ -196,11 +196,12 @@ those drafts. Do not clear the browser cache or drafts to work around this
 restriction without preserving and verifying them first.
 
 For investigation before a recovery workflow is available, the repository
-contains a read-only browser export in `scripts/docs-recovery-export.js`.
-Bundle it from the checked-out branch with
-`npx --no-install esbuild scripts/docs-recovery-export.js --bundle --platform=browser --format=iife --outfile=docs-recovery-export.bundle.js`,
-then run the bundle as a DevTools snippet on the Planner origin. Close other
-Planner windows and go offline first; verify the downloaded JSON locally. It
+contains a read-only browser export in `scripts/docs-recovery-export.snippet.js`.
+Run that prebuilt file as a DevTools snippet on the Planner origin; no local
+Node dependencies are required. The source is `scripts/docs-recovery-export.js`;
+regenerate the snippet with
+`npx --no-install esbuild scripts/docs-recovery-export.js --bundle --platform=browser --format=iife --banner:js="/* Generated from scripts/docs-recovery-export.js; do not edit by hand. */" --outfile=scripts/docs-recovery-export.snippet.js`.
+Close other Planner windows and go offline first; verify the downloaded JSON locally. It
 contains private Docs text and drafts. The export checks for changes across two
 reads, but does not lock the browser, validate account ownership, stop later
 edits, or authorize a cache reset or import.
