@@ -105,6 +105,22 @@ afterEach(() => {
 })
 
 describe('actual service worker: device + OneDrive + Google Drive', () => {
+  it('merges stale local Docs reviews with remote comments before pushing', async () => {
+    const name = 'docs/d-abcdef/review.json'
+    const cloud = clouds.get('onedrive')
+    const makeReview = id => JSON.stringify({
+      version: 1, readRev: 1,
+      reviews: { [`rv_${id}`]: { submittedAt: '2026-12-19T00:00:00.000Z', rev: 1 } },
+      comments: { [`c_${id}`]: { rev: 1, anchor: { block: 'b1', quote: 'Example' }, intent: 'note', body: id, createdAt: '2026-12-19T00:00:00.000Z', reviewId: `rv_${id}`, status: 'open', clock: 1 } },
+    })
+    cloud.files.set(name, makeReview('remote'))
+    await idbSet('meta', `mtime:onedrive:${name}`, 1)
+    await saveLocalReplica(name, makeReview('local'))
+    await enqueue(name)
+    await cycle(['onedrive'])
+    expect(Object.keys(JSON.parse(cloud.files.get(name)).comments).sort()).toEqual(['c_local', 'c_remote'])
+  })
+
   it('resumes a large restore across bounded pull batches without losing downloaded progress', async () => {
     const cloud = clouds.get('onedrive')
     cloud.files.set('a.md', 'first cloud file')
