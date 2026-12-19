@@ -7,7 +7,7 @@ import {
 } from '../../packages/docs-core/src/index.js'
 import * as storage from '../storage/storage.js'
 import {
-  loadDoc, loadHistory, loadDrafts, legacyDraftNotice, saveDrafts, sendDrafts, markRead, reopen,
+  loadDoc, loadHistory, loadDrafts, saveDrafts, sendDrafts, markRead, reopen,
   loadPendingSend, savePendingSend,
 } from './docsStore.js'
 import { selectionToAnchor, blockAnchor, blockTexts, rangeFor, paintHighlights, BLOCK_SEL } from './selection.js'
@@ -61,7 +61,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
   const [data, setData] = useState(null)
   const [loadError, setLoadError] = useState(null)
   const [initialDrafts] = useState(() => {
-    try { return { drafts: draftsEnabled ? loadDrafts(docId, draftScope) : [], pending: draftsEnabled ? loadPendingSend(docId, draftScope) : null, notice: legacyDraftNotice(docId, draftScope), error: null } }
+    try { return { drafts: draftsEnabled ? loadDrafts(docId, draftScope) : [], pending: draftsEnabled ? loadPendingSend(docId, draftScope) : null, error: null } }
     catch (error) { return { drafts: [], error: error.message } }
   })
   const [drafts, setDrafts] = useState(initialDrafts.drafts)
@@ -97,7 +97,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
   // Load (and reload on remote change) the doc, its review and response.
   useEffect(() => {
     let cancelled = false
-    loadDoc(docId, index, { importLegacy: draftsEnabled && syncState === 'synced' }).then(async (d) => {
+    loadDoc(docId, index).then(async (d) => {
       if (cancelled) return
       if (!d) { setLoadError('This document is not on this device yet.'); return }
       setData(d)
@@ -116,7 +116,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
       })
     }).catch((e) => !cancelled && setLoadError(String(e?.message || e)))
     return () => { cancelled = true }
-  }, [docId, index, reloadKey, draftsEnabled, syncState])
+  }, [docId, index, reloadKey])
 
   useEffect(() => {
     // Never overwrite unreadable drafts with the empty in-memory state.
@@ -128,7 +128,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
   const rev = data ? (data.parsed.header?.rev ?? data.response.rev) : 0
   const shown = viewing ? viewing.parsed : data?.parsed
   const changed = useMemo(() => (viewing ? viewing.changed : baseline?.changed || new Set()), [viewing, baseline])
-  const readOnly = !!viewing || !!pendingSend || !draftsEnabled || syncState !== 'synced'
+  const readOnly = !!viewing || !!pendingSend || !draftsEnabled || syncState !== 'synced' || (entry && entry.rev !== rev)
   const currentBlock = shown?.blocks.find((b) => b.id === currentBlockId) || shown?.blocks[0]
   const onBlockFocus = useCallback((e) => setCurrentBlockId(e.currentTarget.dataset.block), [])
   const focusBlock = (body) => {
@@ -196,14 +196,14 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
         if (!articleRef.current) return
         const got = selectionToAnchor(articleRef.current)
         setPill((p) => {
-          if (got) return { mode: 'selection', ...got }
+          if (got) return { mode: 'selection', rev, ...got }
           return p?.mode === 'block' ? p : null
         })
       }, 120)
     }
     document.addEventListener('selectionchange', onChange)
     return () => { clearTimeout(t); document.removeEventListener('selectionchange', onChange) }
-  }, [readOnly])
+  }, [readOnly, rev])
 
   // Tap-hold a block (no text selected) → "Comment on this paragraph".
   const pressRef = useRef(null)
@@ -220,7 +220,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
         const sel = window.getSelection()
         if (sel && !sel.isCollapsed) return
         const r = body.getBoundingClientRect()
-        setPill({ mode: 'block', anchor: blockAnchor(body), rect: { top: r.top, bottom: Math.min(r.bottom, y + 24), left: r.left, right: r.right, width: r.width } })
+        setPill({ mode: 'block', rev, anchor: blockAnchor(body), rect: { top: r.top, bottom: Math.min(r.bottom, y + 24), left: r.left, right: r.right, width: r.width } })
       }, 600),
     }
   }
@@ -238,7 +238,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
     if (!body) return
     e.preventDefault()
     const r = body.getBoundingClientRect()
-    setPill({ mode: 'block', anchor: blockAnchor(body), rect: { top: r.top, bottom: Math.min(r.bottom, e.clientY + 24), left: r.left, right: r.right, width: r.width } })
+    setPill({ mode: 'block', rev, anchor: blockAnchor(body), rect: { top: r.top, bottom: Math.min(r.bottom, e.clientY + 24), left: r.left, right: r.right, width: r.width } })
   }
 
   // Tap on highlighted text opens its comment.
@@ -262,15 +262,15 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
 
   const clearSelection = () => { try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ } }
 
-  const addDraft = (anchor, intent, body) => {
-    const d = { id: newCommentId(), anchor, intent, body: body || '', createdAt: new Date().toISOString(), rev }
+  const addDraft = (anchor, intent, body, anchorRev = rev) => {
+    const d = { id: newCommentId(), anchor, intent, body: body || '', createdAt: new Date().toISOString(), rev: anchorRev }
     setDrafts((ds) => [...ds, d])
     return d
   }
 
   const commentOn = (a) => {
     setPill(null)
-    if (a) setSheet({ type: 'comment', anchor: a })
+    if (a) setSheet({ type: 'comment', anchor: a, rev })
   }
   const onPillComment = () => commentOn(pill?.anchor)
   const approve = (a) => {
@@ -317,7 +317,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
     if (sheet.editId) {
       setDrafts((ds) => ds.map((d) => (d.id === sheet.editId ? { ...d, intent, body } : d)))
     } else {
-      addDraft(sheet.anchor, intent, body)
+      addDraft(sheet.anchor, intent, body, sheet.rev)
     }
     closeSheet()
     clearSelection()
@@ -495,7 +495,6 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
     <div className={`dv${wide && sheet?.type === 'comments' ? ' has-side' : ''}${drafts.length > 0 && !viewing ? ' has-sendbar' : ''}`} onKeyDownCapture={onViewerKeyDown}>
       {draftError && <div className="dx-boot-warning" role="alert">{draftError}</div>}
       {storageError && <div className="dx-boot-warning" role="alert">{storageError}</div>}
-      {initialDrafts.notice && <div className="dx-boot-warning" role="status">{initialDrafts.notice}</div>}
       <AppBar
         title={shown.title || entry?.title || docId}
         onBack={onBack}
@@ -508,7 +507,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
           { label: 'Outline', icon: '☰', action: () => setSheet({ type: 'outline' }) },
           { label: 'Version history', icon: '🕘', action: () => setSheet({ type: 'history' }) },
           { label: `Comments (${openCount})`, icon: '💬', action: () => setSheet({ type: 'comments', tab: 'open' }) },
-          ...(viewing ? [] : [{ label: 'Mark read', icon: '✓', action: () => doMarkRead(false) }]),
+          ...(readOnly ? [] : [{ label: 'Mark read', icon: '✓', action: () => doMarkRead(false) }]),
         ]}
       />
 
@@ -602,7 +601,7 @@ export default function DocView({ docId, draftScope, draftsEnabled = true, index
         <button type="button" className="dv-fab" onClick={nextChange} aria-label="Next change">↓ Next change</button>
       )}
 
-      {pill && !sheet && (
+      {pill && pill.rev === rev && !readOnly && !sheet && (
         <SelectionPill rect={pill.rect} mode={pill.mode} onComment={onPillComment} onApprove={onPillApprove} onDismiss={() => setPill(null)} />
       )}
 

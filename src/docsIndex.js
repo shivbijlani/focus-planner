@@ -4,10 +4,8 @@
 // Everything is gated on docs/index.json existing in the source: no index → no 📄 and
 // no extra reads beyond that one file, so folders without Docs see no change.
 import { useEffect, useState } from 'react'
-import {
-  DOCS_INDEX, parseIndex, reviewPath, responsePath, deriveDocState, docHref,
-  validateReviewText, validateResponseText,
-} from '../packages/docs-core/src/index.js'
+import { DOCS_INDEX, parseIndex, deriveDocState, docHref } from '../packages/docs-core/src/index.js'
+import { loadReviewSummary } from './docs-app/docsStore.js'
 import { onLocalChange } from './storage/storage.js'
 
 let cache = new WeakMap() // provider → Promise<{ index, tasks } | null>
@@ -21,8 +19,8 @@ async function loadTaskDocs(provider) {
   await Promise.all(Object.entries(index.tasks || {}).map(async ([taskId, docId]) => {
     const entry = index.docs?.[docId]
     if (!entry) return
-    const [r, s] = await Promise.all([read(reviewPath(docId)), read(responsePath(docId))])
-    const st = deriveDocState({ entry, review: validateReviewText(r), response: validateResponseText(s) })
+    const { review, response } = await loadReviewSummary(docId, provider)
+    const st = deriveDocState({ entry, review, response })
     tasks[String(taskId)] = { docId, unread: st.unread, needsYou: st.needsYou, rev: st.rev, title: entry.title }
   }))
   return { index, tasks }

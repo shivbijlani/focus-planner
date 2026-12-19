@@ -4,7 +4,7 @@ import * as storage from '../storage/storage.js'
 import {
   DOCS_INDEX, docPath, reviewPath, responsePath, historyPath,
   parseIndex, serializeReview, mergeReviews, emptyReview, reviewRecords, mergeReviewRecords, isReviewRecord,
-  dispositionRecords, mergeDispositionRecords, isDispositionRecord, isPublicationRecord,
+  mergeDispositionRecords, isDispositionRecord, isPublicationRecord,
   submitDrafts, reopenComment, reviewSet, DOCS_LIMITS, docBodyByteLength,
   validateDocText, validateReviewText, validateResponseText,
 } from '../../packages/docs-core/src/index.js'
@@ -34,7 +34,7 @@ export async function validateReviewSet(index, primaryId, read = readText) {
   return texts
 }
 
-export async function loadDoc(docId, index, { importLegacy = false } = {}) {
+export async function loadDoc(docId, index) {
   const entry = index?.docs?.[docId]
   if (!entry) throw new Error(`Document ${docId} is not listed in docs/index.json`)
   const primaryIds = Object.entries(index.docs)
@@ -47,9 +47,7 @@ export async function loadDoc(docId, index, { importLegacy = false } = {}) {
   }
   const docText = bodies.get(docId) ?? await readText(docPath(docId))
   if (!docText) throw new Error(`Missing document body for ${docId}`)
-  const [review, response] = await Promise.all([
-    loadStoredReview(docId, { importLegacy }).then(result => result.review), loadStoredResponse(docId, { importLegacy }),
-  ])
+  const { review, response } = await loadReviewSummary(docId)
   return {
     id: docId,
     text: docText,
@@ -64,78 +62,58 @@ export async function loadHistory(docId, rev, entry) {
   return text ? validateDocText(text, { docId, entry, expectedRev: rev }) : null
 }
 
-export async function loadReviewSummary(docId, { importLegacy = false } = {}) {
-  const [review, response] = await Promise.all([loadStoredReview(docId, { importLegacy }).then(result => result.review), loadStoredResponse(docId, { importLegacy })])
+async function readRecords(provider, docId, include) {
+  if (typeof provider?.listDir !== 'function') throw new Error('This storage source cannot list Docs review records')
+  const directory = `docs/${docId}`
+  const names = (await provider.listDir(directory) || []).filter(include)
+  return Promise.all(names.map(async name => ({ name, content: await provider.read(`${directory}/${name}`) })))
+}
+
+export async function loadReviewSummary(docId, provider = storage.getActiveProvider()) {
+  const [reviewText, responseText, records] = await Promise.all([
+    provider.read(reviewPath(docId)),
+    provider.read(responsePath(docId)),
+    readRecords(provider, docId, name => isReviewRecord(name) || isDispositionRecord(name) || isPublicationRecord(name)),
+  ])
+  const review = await mergeReviewRecords(reviewText, records.filter(record => isReviewRecord(record.name)))
+  const response = await mergeDispositionRecords(validateResponseText(responseText), records.filter(record => !isReviewRecord(record.name)))
   return { review, response }
 }
 
-async function writeRecords(docId, records, provider, knownNames, signal) {
-  if (provider.docsRecordsReadOnly) throw new Error('This storage source cannot safely write Docs review records')
-  const directory = `docs/${docId}`
-  for (const record of records) {
-    signal?.throwIfAborted()
-    if (storage.getActiveProvider() !== provider) {
-      throw new Error('Docs storage changed while updating the review; retry in the current account and source')
-    }
-    if (knownNames.has(record.name)) continue
-    await storage.write(`${directory}/${record.name}`, record.content)
-    knownNames.add(record.name)
-  }
-}
-
-async function loadStoredReview(docId, { signal, importLegacy = true } = {}) {
-  const provider = storage.getActiveProvider()
-  if (typeof provider?.listDir !== 'function') throw new Error('This storage source cannot list Docs review records')
-  const directory = `docs/${docId}`
-  const legacyText = await readText(reviewPath(docId))
-  const names = new Set((await provider.listDir(directory) || []).filter(isReviewRecord))
-  const records = await Promise.all([...names].map(async name => ({ name, content: await readText(`${directory}/${name}`) })))
-  const legacy = validateReviewText(legacyText)
-  const review = await mergeReviewRecords(legacyText, records)
-  if (importLegacy && !provider.docsRecordsReadOnly) await writeRecords(docId, await reviewRecords(serializeReview(legacy)), provider, names, signal)
-  return { review, names, provider }
-}
-
-async function loadStoredResponse(docId, { importLegacy = true } = {}) {
-  const provider = storage.getActiveProvider()
-  if (typeof provider?.listDir !== 'function') throw new Error('This storage source cannot list Docs disposition records')
-  const directory = `docs/${docId}`
-  const response = validateResponseText(await readText(responsePath(docId)))
-  const names = new Set((await provider.listDir(directory) || []).filter(name => isDispositionRecord(name) || isPublicationRecord(name)))
-  const records = await Promise.all([...names].map(async name => ({ name, content: await readText(`${directory}/${name}`) })))
-  const merged = await mergeDispositionRecords(response, records)
-  if (importLegacy && !provider.docsRecordsReadOnly) await writeRecords(docId, await dispositionRecords(response), provider, names)
-  return merged
-}
-
-/**
- * Apply the mutation by creating immutable records. The legacy review remains
- * read-only and is continuously imported so old clients cannot erase a record.
- */
-export async function updateReview(docId, mutate, { signal } = {}) {
+export async function updateReview(docId, mutate, { signal, deferPush = false } = {}) {
   signal?.throwIfAborted()
-  const { review, names, provider } = await loadStoredReview(docId, { signal })
+  const provider = storage.getActiveProvider()
+  if (typeof provider?.queueDocsRecords !== 'function') throw new Error('This storage source cannot safely write Docs review records')
+  const review = await mergeReviewRecords(await provider.read(reviewPath(docId)), await readRecords(provider, docId, isReviewRecord))
   const next = mergeReviews(review, mutate(review) || review)
   validateReviewText(serializeReview(next))
+  const changes = emptyReview()
+  if (next.readRev > review.readRev) changes.readRev = next.readRev
+  for (const [id, comment] of Object.entries(next.comments)) {
+    if (comment === review.comments[id]) continue
+    changes.comments[id] = comment
+    changes.reviews[comment.reviewId] = next.reviews[comment.reviewId]
+  }
+  const records = (await reviewRecords(serializeReview(changes))).map(({ name, content }) => ({ name: `docs/${docId}/${name}`, content }))
   signal?.throwIfAborted()
   if (storage.getActiveProvider() !== provider) {
     throw new Error('Docs storage changed while updating the review; retry in the current account and source')
   }
-  await writeRecords(docId, await reviewRecords(serializeReview(next)), provider, names, signal)
+  if (records.length) {
+    await provider.queueDocsRecords(records)
+    if (!deferPush) await storage.syncDocs('push', records.map(record => record.name))
+  }
   return next
 }
 
-export function sendDrafts(docId, drafts, rev, options = {}) {
-  let reviewId = null
-  return updateReview(docId, (cur) => {
-    const res = submitDrafts(cur, drafts, { rev, now: options.now, reviewId: options.reviewId })
-    reviewId = res.reviewId
-    return res.review
-  }, options).then(async (review) => ({
+export async function sendDrafts(docId, drafts, rev, options = {}) {
+  const batch = submitDrafts(emptyReview(), drafts, { rev, now: options.now, reviewId: options.reviewId })
+  const review = await updateReview(docId, () => batch.review, { ...options, deferPush: true })
+  return {
     review,
-    reviewId,
-    paths: (await reviewRecords(serializeReview(review))).map(record => `docs/${docId}/${record.name}`),
-  }))
+    reviewId: batch.reviewId,
+    paths: (await reviewRecords(serializeReview(batch.review))).map(record => `docs/${docId}/${record.name}`),
+  }
 }
 
 export function markRead(docId, rev, options) {
@@ -156,8 +134,8 @@ export function draftScopeKey(scope) {
   return JSON.stringify([scope.accountId, scope.sourceId])
 }
 
-export const draftKey = (docId, scope) => `fp-docs-drafts:v2:${JSON.stringify([draftScopeKey(scope), docId])}`
-const pendingKey = (docId, scope) => `fp-docs-pending-send:v1:${JSON.stringify([draftScopeKey(scope), docId])}`
+export const draftKey = (docId, scope) => `fp-docs-drafts:v3:${JSON.stringify([draftScopeKey(scope), docId])}`
+const pendingKey = (docId, scope) => `fp-docs-pending-send:v2:${JSON.stringify([draftScopeKey(scope), docId])}`
 
 export function loadPendingSend(docId, scope) {
   const raw = localStorage.getItem(pendingKey(docId, scope))
@@ -175,18 +153,6 @@ export function savePendingSend(docId, scope, value) {
   const key = pendingKey(docId, scope)
   if (value) localStorage.setItem(key, JSON.stringify(value))
   else localStorage.removeItem(key)
-}
-
-export function legacyDraftNotice(docId, scope) {
-  try {
-    const oldScope = scope?.sourceId ? { accountId: scope.legacyAccountId || 'consumer-browser', sourceId: scope.sourceId } : null
-    return (localStorage.getItem(`fp-docs-drafts:${docId}`)
-      || (oldScope && (localStorage.getItem(draftKey(docId, oldScope)) || localStorage.getItem(pendingKey(docId, oldScope)))))
-      ? 'Older, unscoped drafts are retained on this device but cannot safely be attributed to this account and source. They have not been loaded or deleted.'
-      : null
-  } catch (error) {
-    throw new Error(`Couldn't check older Docs drafts: ${error.message}`, { cause: error })
-  }
 }
 
 export function loadDrafts(docId, scope) {

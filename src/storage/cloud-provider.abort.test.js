@@ -58,6 +58,17 @@ describe('cloud provider cancellation', () => {
     expect(fetchMock.mock.calls.every(([, options]) => options.signal === controller.signal)).toBe(true)
   })
 
+  it('does not create missing Google Drive folders when checking for Docs', async () => {
+    const provider = new GoogleDriveProvider('Planner')
+    provider._token = 'test-token'
+    provider._expiresAt = Date.now() + 60_000
+    globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ files: [] }) }))
+    expect(await provider.listDir('docs/d-abcdef')).toBeNull()
+    provider._folderId = 'folder-id'
+    expect(await provider.read('docs/index.json')).toBe('')
+    expect(globalThis.fetch.mock.calls.map(([, options]) => options.method || 'GET')).toEqual(['GET', 'GET'])
+  })
+
   it('only treats an explicit OneDrive not-found response as absent', async () => {
     const provider = new OneDriveProvider()
     provider._token = 'test-token'

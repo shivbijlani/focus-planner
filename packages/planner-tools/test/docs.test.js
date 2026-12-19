@@ -4,10 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { runTool, planTool } from '../src/plan.js'
 import { graphClient } from '../src/graph.js'
-import { backupAndImportDocs } from '../src/docsMigration.js'
 import { protocol } from '../src/protocol.js'
 import { readStatus, readComments } from '../../docs-publisher/src/publisher.js'
-import { emptyReview, mergeReviewRecords, reviewRecords, serializeReview, submitDrafts } from '../../docs-core/src/index.js'
+import { emptyReview, reviewRecords, serializeReview, submitDrafts } from '../../docs-core/src/index.js'
 import { BOARD, COMPLETED, JOURNAL_31, fakeGraph } from './fakeGraph.js'
 
 const T0 = Date.parse('2026-10-21T16:00:00Z')
@@ -113,44 +112,26 @@ describe('Docs draft -> comment -> better draft loop', () => {
     expect(scan.result[0]).toMatchObject({ commentId: 'c_race', rev: 1, currentRev: 2, outdated: true })
   })
 
-  it('backs up and verifies every Docs file before an idempotent legacy import', async () => {
-    const g = fakeGraph({
-      'docs/index.json': '{"version":1,"tasks":{},"docs":{}}',
-      'docs/d-aaaaaa/doc.md': '# Example',
-      'docs/d-aaaaaa/history/r0001.md': '# Old',
+  it('acknowledges a record-only linked review and keeps it resolved on the next primary-only publish', async () => {
+    const { g, run } = setup()
+    const created = await run('docs_publish', {
+      taskId: '31', summary: 'First', draft: PRIMARY, force: true,
+      linked: [{ alias: 'resume', draft: DRAFT_V1 }], operationId: 'muse:records:first',
     })
-    putReview(g, 'd-aaaaaa', 1, [{ id: 'c_phone1', block: 'b1', quote: 'Example', intent: 'note', body: 'Keep me' }])
-    const args = { backupId: '20261218T120000Z-task609', getAccessToken: async () => 'token', fetchImpl: g.fetchImpl }
-    const first = await backupAndImportDocs(args)
-    const backup = JSON.parse(g.read(first.backup))
-    expect(backup.files.map(file => file.name).sort()).toEqual([
-      'docs/d-aaaaaa/doc.md', 'docs/d-aaaaaa/history/r0001.md', 'docs/d-aaaaaa/review.json', 'docs/index.json',
-    ])
-    expect(backup.directories).toEqual(['docs/d-aaaaaa', 'docs/d-aaaaaa/history'])
-    expect(first.recordsVerified).toBeGreaterThan(0)
-    const originalBackup = g.read(first.backup)
-    const recordPaths = [...g.files.keys()].filter(name => name.includes('/review-record-')).sort()
-    g.put('docs/d-aaaaaa/review.json', JSON.stringify({ version: 1, comments: {}, reviews: {}, readRev: 0 }))
-    await backupAndImportDocs(args)
-    expect(g.read(first.backup)).toBe(originalBackup)
-    expect([...g.files.keys()].filter(name => name.includes('/review-record-')).sort()).toEqual(recordPaths)
-    const reader = graphClient({ getAccessToken: async () => 'token', fetchImpl: g.fetchImpl })
-    const listing = await reader.read({ kind: 'listing', url: 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/docs/d-aaaaaa:/children' })
-    expect(listing.names.some(name => name.startsWith('review-record-'))).toBe(true)
-    const records = listing.names.filter(name => name.startsWith('review-record-'))
-      .map(name => ({ name, content: g.read(`docs/d-aaaaaa/${name}`) }))
-    const merged = await mergeReviewRecords(g.read('docs/d-aaaaaa/review.json'), records)
-    expect(merged.comments.c_phone1.body).toBe('Keep me')
-    const saved = backup.files.find(file => file.name.endsWith('review.json'))
-    expect(Buffer.from(saved.data, 'base64').toString('utf8')).toContain('Keep me')
-  })
-
-  it('refuses to import if the existing backup is corrupt', async () => {
-    const backupId = '20261218T120000Z-task609'
-    const g = fakeGraph({ [`docs-backup-${backupId}.sync.json`]: '{"version":1}', 'docs/d-aaaaaa/doc.md': '# Example' })
-    putReview(g, 'd-aaaaaa', 1, [{ id: 'c_phone1', block: 'b1', quote: 'Example', intent: 'note', body: 'Keep me' }])
-    await expect(backupAndImportDocs({ backupId, getAccessToken: async () => 'token', fetchImpl: g.fetchImpl })).rejects.toMatchObject({ code: 'DOCS_DATA' })
-    expect([...g.files.keys()].some(name => name.includes('/review-record-'))).toBe(false)
+    const id = created.result.linked[0].doc
+    const draft = { id: 'c_new', anchor: { block: 'b1', quote: 'Led a team' }, intent: 'note', body: 'More detail' }
+    const review = submitDrafts(emptyReview(), [draft], { rev: 1, now: T0, reviewId: 'rv_new' }).review
+    for (const record of await reviewRecords(serializeReview(review))) g.put(`docs/${id}/${record.name}`, record.content)
+    await run('docs_publish', {
+      taskId: '31', baseRev: 1, summary: 'Respond', operationId: 'muse:records:second',
+      linked: [{ id, baseRev: 1, draft: DRAFT_V2 }],
+      dispositions: [{ doc: id, id: 'c_new', status: 'done', blocks: ['@1'] }],
+    })
+    expect(g.files.has(`docs/${id}/review.json`)).toBe(false)
+    expect(JSON.parse(g.read(`docs/${id}/response.json`)).ackedReview).toBe('rv_new')
+    const next = await run('docs_publish', { taskId: '31', baseRev: 2, summary: 'Update', operationId: 'muse:records:third' })
+    expect(next.result.rev).toBe(3)
+    expect((await run('docs_comments', { status: 'open' })).result).toEqual([])
   })
 
   it('creates, reads comments, publishes a revision with dispositions, and stays consistent for fp-docs', async () => {
@@ -171,12 +152,14 @@ describe('Docs draft -> comment -> better draft loop', () => {
     expect(g.read(`docs/${primaryId}/doc.md`)).toContain(`doc:${draftId}`)
     expect(g.read('journal/task-31.md')).toMatch(/<!-- from: muse -->[\s\S]*Draft r1 is ready for your review/)
 
-    // The user comments from the phone (the Docs app writes review.json).
+    // A review already exists on OneDrive.
     const draftDoc = g.read(`docs/${draftId}/doc.md`)
     const block = draftDoc.match(/<!-- @(b\d+) -->\nLed a team/)[1]
     putReview(g, draftId, 1, [{ id: 'c_phone1', block, quote: 'leveraged cutting-edge synergies', intent: 'do-more', body: 'Sounds like AI. Say what I actually did.' }])
 
+    const beforeRead = g.state.calls.length
     const read = await run('docs_read', { taskId: '31' })
+    expect(g.state.calls.slice(beforeRead).every(c => c.method === 'GET')).toBe(true)
     expect(read.state).toBe('read_complete')
     expect(read.result.protocolVersion).toBe(2)
     const doc = read.result.docs.find(d => d.id === draftId)
@@ -332,7 +315,7 @@ describe('docs_comments', () => {
     return { g, client, run: args => runTool(client, { tool: 'docs_comments', arguments: args }) }
   }
 
-  it('scans linked and shared docs and imports legacy comments without rewriting them', async () => {
+  it('scans linked and shared docs without writing or migrating anything', async () => {
     const { g, run } = fixture()
     const res = await run({ status: 'open' })
     expect(res.state).toBe('read_complete')
@@ -342,8 +325,7 @@ describe('docs_comments', () => {
       { taskId: '31', docId: linked, rev: 1, currentRev: 2, outdated: true, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
       { taskId: '32', docId: linked, rev: 1, currentRev: 2, outdated: true, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
     ])
-    expect(g.state.calls.filter(c => c.method !== 'GET').every(c =>
-      c.url.includes('-record-') || c.url.startsWith('https://upload.example/'))).toBe(true)
+    expect(g.state.calls.every(c => c.method === 'GET')).toBe(true)
     expect(g.state.calls.some(c => /doc\.md|journal|planner\.md/.test(c.url))).toBe(false)
   })
 
@@ -389,7 +371,7 @@ describe('docs_comments', () => {
     const direct = protocol({ client })
     const list = await direct({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     expect(list.result.tools.find(t => t.name === 'docs_comments')).toMatchObject({
-      annotations: { readOnlyHint: false }, inputSchema: { required: ['status'] },
+      annotations: { readOnlyHint: true }, inputSchema: { required: ['status'] },
     })
     const reply = await direct({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'docs_comments', arguments: { status: 'open' } } })
     expect(reply.result.structuredContent.result).toHaveLength(4)

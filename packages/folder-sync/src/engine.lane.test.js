@@ -56,6 +56,28 @@ describe('engine: local writes and the mirror replay share one lane (#826)', () 
     vi.unstubAllGlobals()
   })
 
+  it('waits for the new sync worker instead of sending Docs requests to an outdated worker', async () => {
+    const active = { postMessage: vi.fn() }
+    const installing = new EventTarget()
+    installing.state = 'installing'
+    installing.postMessage = vi.fn((_, ports) => ports[0].postMessage({ ok: true, accountKey: 'account' }))
+    vi.stubGlobal('navigator', { serviceWorker: {
+      addEventListener() {},
+      getRegistrations: async () => [{ scope: 'https://planner.test/folder-sync/', active, installing }],
+    } })
+    vi.stubGlobal('localStorage', { getItem: () => '["onedrive"]' })
+    const localAdapter = { ...adapter(), sourceKey: () => 's1' }
+    const engine = createSyncEngine({ localAdapter, providers: [{ id: 'onedrive' }], redirectUri: '' })
+    await engine.initLocal()
+    const pulling = engine.docsBarrier('onedrive', 'pull')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(active.postMessage).not.toHaveBeenCalled()
+    expect(installing.postMessage).not.toHaveBeenCalled()
+    installing.state = 'activated'
+    installing.dispatchEvent(new Event('statechange'))
+    await expect(pulling).resolves.toMatchObject({ accountKey: 'account' })
+  })
+
   it('continues a budget-limited batch without waiting for browser Background Sync scheduling', async () => {
     let channel
     vi.stubGlobal('BroadcastChannel', class { constructor() { channel = this } })

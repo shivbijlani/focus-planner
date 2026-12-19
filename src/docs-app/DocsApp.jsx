@@ -27,7 +27,7 @@ function DocsSession({ host, bootStorage }) {
   const [accountKey, setAccountKey] = useState(null)
   const syncGeneration = useRef(0)
   const draftScope = useMemo(() => boot?.draftScope ? {
-    ...boot.draftScope, legacyAccountId: boot.draftScope.accountId,
+    ...boot.draftScope,
     accountId: accountKey ? `${boot.draftScope.accountId}:${accountKey}` : 'unverified',
   } : null, [boot, accountKey])
 
@@ -84,7 +84,7 @@ function DocsSession({ host, bootStorage }) {
         setIndex(next)
         setIndexError(null)
         setReloadKey(key => key + 1)
-        setSync({ state: 'synced', conflicts: result.conflicts })
+        setSync({ state: 'synced' })
       }
       return next
     } catch (error) {
@@ -133,17 +133,19 @@ function DocsSession({ host, bootStorage }) {
       </div>
     )
   }
-  if (index === undefined) return <div className="dx-loading">Loading…</div>
+  const waitingForDoc = route.view === 'doc' && !index?.docs?.[route.docId]
+  if (index === undefined || (sync.state === 'syncing' && (!index || waitingForDoc))) {
+    return <div className="dx-loading" role="status">Syncing latest...</div>
+  }
 
   return <>
     {boot.warnings?.map((warning) => <div className="dx-boot-warning" role="alert" key={warning}>{warning}</div>)}
     {sync.state !== 'synced' && <div className="dx-boot-warning" role="status">
-      {sync.state === 'syncing' ? 'Syncing latest...' : `Reading cached Docs. Sync failed: ${sync.error}`}
+      {sync.state === 'syncing' ? 'Syncing latest...' : `${index ? 'Reading cached Docs. ' : ''}Sync failed: ${sync.error}`}
       {sync.state === 'stale' && <> <button type="button" className="dx-link-btn" onClick={() => refreshLatest().catch(() => {})}>Retry sync</button></>}
     </div>}
-    {sync.conflicts?.length > 0 && <div className="dx-boot-warning" role="alert">Local Docs changes were saved as conflict copies before syncing.</div>}
     {route.view === 'doc'
       ? <DocView key={`${draftScopeKey(draftScope)}:${route.docId}`} draftScope={draftScope} draftsEnabled={!!accountKey} docId={route.docId} index={index} route={route} onOpenDoc={openDoc} onBack={goBack} reloadKey={reloadKey} syncState={sync.state} refreshLatest={refreshLatest} />
-      : <Library key={draftScopeKey(draftScope)} draftScope={draftScope} draftsEnabled={!!accountKey} syncState={sync.state} index={index} onOpenDoc={openDoc} plannerHref={plannerUrl()} reloadKey={reloadKey} />}
+      : <Library key={draftScopeKey(draftScope)} draftScope={draftScope} draftsEnabled={!!accountKey} index={index} onOpenDoc={openDoc} plannerHref={plannerUrl()} reloadKey={reloadKey} />}
   </>
 }

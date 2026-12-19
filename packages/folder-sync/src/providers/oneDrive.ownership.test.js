@@ -29,6 +29,25 @@ describe('OneDrive Docs session ownership', () => {
     await expect(provider.captureDocsSession(provider)).rejects.toThrow('did not identify')
   })
 
+  it('uses a create-only Graph session and sends UTF-8 bytes to its upload URL without authorization', async () => {
+    await setTokens('onedrive', tokens('a'))
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ uploadUrl: 'https://upload.example/record' }))
+      .mockResolvedValueOnce(Response.json({ lastModifiedDateTime: '2026-12-19T00:00:00Z' }, { status: 201 }))
+    vi.stubGlobal('fetch', fetch)
+    const content = JSON.stringify({ body: 'caf\u00e9' })
+    const bytes = new TextEncoder().encode(content)
+    await provider.createOnly(provider, 'docs/d-abcdef/record.json', content)
+    const [[url, session], [uploadUrl, upload]] = fetch.mock.calls
+    expect(url).toMatch(/docs\/d-abcdef\/record\.json:\/createUploadSession$/)
+    expect(session.method).toBe('POST')
+    expect(JSON.parse(session.body).item['@microsoft.graph.conflictBehavior']).toBe('fail')
+    expect(uploadUrl).toBe('https://upload.example/record')
+    expect(upload.method).toBe('PUT')
+    expect(upload.headers).toEqual({ 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` })
+    expect(upload.body).toEqual(bytes)
+  })
+
   it('does not replace a newly connected account with an in-flight old refresh', async () => {
     await setTokens('onedrive', tokens('a'))
     vi.stubGlobal('fetch', vi.fn(async () => {

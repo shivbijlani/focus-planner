@@ -5,11 +5,11 @@ const { files } = vi.hoisted(() => ({ files: {} }))
 const provider = vi.hoisted(() => ({ current: null }))
 vi.mock('../storage/storage.js', () => ({
   read: async (path) => files[path] ?? '',
-  write: async (path, content) => { files[path] = content },
+  syncDocs: vi.fn(),
   getActiveProvider: () => provider.current,
 }))
 
-import { draftKey, legacyDraftNotice, loadDrafts, saveDrafts, loadReviewSummary, markRead, updateReview, validateReviewSet } from './docsStore.js'
+import { draftKey, draftScopeKey, loadDrafts, loadPendingSend, saveDrafts, loadReviewSummary, markRead, sendDrafts, updateReview, validateReviewSet } from './docsStore.js'
 
 const at = '2026-10-01T12:00:00Z'
 const primaryId = 'd-primary001'
@@ -32,6 +32,8 @@ function docText(id, title, body) {
 describe('Docs storage readers', () => {
   beforeEach(() => {
     provider.current = {
+      read: async path => files[path] ?? '',
+      queueDocsRecords: async records => { for (const { name, content } of records) files[name] = content },
       listDir: async dir => Object.keys(files).filter(name => name.startsWith(`${dir}/`)).map(name => name.slice(dir.length + 1)),
     }
     for (const key of Object.keys(files)) delete files[key]
@@ -55,7 +57,7 @@ describe('Docs storage readers', () => {
   })
 
   it('reads legacy Docs without writing records on a read-only source', async () => {
-    provider.current.docsRecordsReadOnly = true
+    delete provider.current.queueDocsRecords
     files[`docs/${primaryId}/response.json`] = JSON.stringify({
       version: 1, rev: 1, revisions: [{ rev: 1, at, summary: 'First' }], dispositions: {},
     })
@@ -106,13 +108,13 @@ describe('Docs storage readers', () => {
       expect(stored.get(`fp-docs-drafts:${primaryId}`)).toContain('legacy')
     })
 
-    it('retains and reports pre-binding drafts without attributing them to a verified account', () => {
-      const old = { accountId: 'consumer-browser', sourceId: 's1' }
-      const verified = { accountId: 'consumer-browser:account-a-hash', sourceId: 's1', legacyAccountId: 'consumer-browser' }
-      saveDrafts(primaryId, [{ id: 'legacy' }], old)
-      expect(loadDrafts(primaryId, verified)).toEqual([])
-      expect(legacyDraftNotice(primaryId, verified)).toMatch(/retained/)
-      expect(loadDrafts(primaryId, old)).toEqual([{ id: 'legacy' }])
+    it('ignores previous draft and retry keys even when the scope matches', () => {
+      const suffix = JSON.stringify([draftScopeKey(a), primaryId])
+      stored.set(`fp-docs-drafts:v2:${suffix}`, '[{"id":"legacy"}]')
+      stored.set(`fp-docs-pending-send:v1:${suffix}`, '{"rev":1}')
+      expect(loadDrafts(primaryId, a)).toEqual([])
+      expect(loadPendingSend(primaryId, a)).toBeNull()
+      expect(stored.size).toBe(2)
     })
 
     it('refuses missing scope and delimiter collisions', () => {
@@ -158,5 +160,18 @@ describe('Docs storage readers', () => {
     expect(files[path]).toBeUndefined()
     const records = Object.entries(files).map(([name, content]) => ({ name: name.split('/').at(-1), content }))
     expect((await mergeReviewRecords(null, records)).readRev).toBe(4)
+  })
+
+  it('sends only the new batch, without importing the previous review or read receipt', async () => {
+    files[reviewPath(primaryId)] = JSON.stringify({ version: 1, readRev: 1, reviews: {}, comments: {} })
+    const draft = { id: 'c_new', anchor: { block: 'b1', quote: 'First' }, intent: 'note', body: 'New' }
+    const { paths, review } = await sendDrafts(primaryId, [draft], 2)
+    expect(review.readRev).toBe(1)
+    expect(paths).toHaveLength(2)
+    expect(paths.sort()).toEqual(Object.keys(files).filter(name => name.includes('review-record-')).sort())
+    files[`docs/${primaryId}/response.json`] = JSON.stringify({
+      version: 1, rev: 2, revisions: [{ rev: 2, at, summary: 'Second' }], dispositions: {},
+    })
+    expect((await loadReviewSummary(primaryId)).review.comments.c_new.body).toBe('New')
   })
 })

@@ -32,8 +32,6 @@ export class GoogleDriveProvider {
 
   folderName() { return `Google Drive/${this._folder}` }
 
-  get docsRecordsReadOnly() { return true }
-
   async listDir(dir) {
     await this._ensureToken()
     const folderId = await this._resolveFolderId(dir)
@@ -243,7 +241,7 @@ export class GoogleDriveProvider {
 
   // ── Private helpers ──────────────────────────────────
 
-  async _ensureFolder({ signal } = {}) {
+  async _ensureFolder({ signal, createIfMissing = true } = {}) {
     if (this._folderId) return this._folderId
     // Try to find existing folder
     const q = `name='${this._folder}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
@@ -257,6 +255,7 @@ export class GoogleDriveProvider {
       this._folderId = data.files[0].id
       return this._folderId
     }
+    if (!createIfMissing) return null
     // Create it
     const create = await fetch(`${DRIVE_API}/files`, {
       method: 'POST',
@@ -307,11 +306,12 @@ export class GoogleDriveProvider {
     return data.files?.[0]?.id ?? null
   }
 
-  async _resolveFolderId(subPath) {
+  async _resolveFolderId(subPath, { signal } = {}) {
     const parts = subPath.split('/')
-    let parentId = await this._ensureFolder()
+    let parentId = await this._ensureFolder({ signal, createIfMissing: parts[0] !== 'docs' })
+    if (!parentId) return null
     for (const part of parts) {
-      const id = await this._findFolder(part, parentId)
+      const id = await this._findFolder(part, parentId, { signal })
       if (!id) return null
       parentId = id
     }
@@ -321,7 +321,10 @@ export class GoogleDriveProvider {
   async _resolveFileId(path, { signal } = {}) {
     if (this._fileIndex[path]) return this._fileIndex[path]
     const name = _basename(path)
-    const parentId = await this._ensureParentFolder(path, { signal })
+    const parentId = path.startsWith('docs/')
+      ? await this._resolveFolderId(path.slice(0, path.lastIndexOf('/')), { signal })
+      : await this._ensureParentFolder(path, { signal })
+    if (!parentId) return null
     const q = `name='${name}' and '${parentId}' in parents and trashed=false`
     const res = await fetch(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id)`, {
       headers: this._authHeader(),

@@ -16,11 +16,10 @@ complete tasks. No hosted service and no npm dependencies.
   resending an old body, so concurrent app edits survive.
 - **Guardrails are unreachable.** Only `planner.md`, its `planner.md.sync.json`
   sidecar, `planner-completed.md`, `journal/task-<id>.md`, publisher-owned Docs
-  files and immutable review records under `docs/` (and read-only `task-settings.json`, Docs `review.json` and
+  files under `docs/` (and read-only `task-settings.json`, Docs reviews and
   the journal listing) are allowed. `agent-gate.md`,
   `user-settings.md`, `AGENTS.md`, settings and any other file are refused for
-  ordinary tool reads and writes, including by the direct Graph client. The
-  explicit backup command separately reads the entire Docs tree.
+  ordinary tool reads and writes, including by the direct Graph client.
 - **Agents never speak as the user.** Journal notes carry `<!-- from: <agent> -->`;
   `me`, `overnight-agent` and similar authors are refused, as are HTML comments
   and `#`/`##` headings outside code fences (they carry attribution and dates).
@@ -28,8 +27,8 @@ complete tasks. No hosted service and no npm dependencies.
 ## Install the current pinned release
 
 The commands below install 1.1.0, which does not include the new immutable Docs
-protocol or backup command described here. Do not mix 1.1.0 publishers with the
-new protocol without understanding that they cannot see new record files.
+protocol described here. Upgrade publishers before using the new Docs app:
+1.1.0 cannot see new comment records.
 
 Release: https://github.com/shivbijlani/focus-planner/releases/tag/planner-tools-v1.1.0
 
@@ -66,8 +65,8 @@ Request: `{"tool": "<name>", "arguments": {...}, "snapshots": {...}}`. Response
 | `write_required` | the change is not on OneDrive yet | Show `writes[].preview` when useful. Execute `writes[].request` in order, exactly as given (UTF-8 body, keep `If-Match`/`If-None-Match`); stop at the first non-2xx. Then, **whatever happened**, discard all snapshots, re-read, and call again with the same tool, arguments and `operationId`. |
 | `already_applied` | verified on OneDrive | Only now report the change as saved. |
 
-Docs reads can return `write_required`: they import legacy review and disposition
-data into immutable records. `CREATE_ONLY_UPLOAD` is a two-request operation:
+Docs reads never request writes. For `docs_publish`, `CREATE_ONLY_UPLOAD`
+is a two-request operation:
 POST the supplied Graph URL with `{"item":{"@microsoft.graph.conflictBehavior":"fail"}}`
 and broker authorization, then PUT the UTF-8 bytes to the returned `uploadUrl`
 **without** authorization and with `Content-Range`. Re-read and re-plan after
@@ -94,8 +93,8 @@ avoid duplicates. Use one `operationId` per intended change (16-120 of
 | `append_journal` | `taskId`, `text`, `author`, `operationId`, `timeZone` | agent bubble; creates the journal if missing; a hidden `planner-op` marker makes retries exact |
 | `set_todo` | `taskId`, `todoIndex`, `todoText`, `done`, `operationId` | index + exact text from `get_task` |
 | `complete_task` | `taskId`, `outcome?`, `comment?`, `author?`, `operationId`, `timeZone` | archives, removes, re-parents children; confirm with the user first |
-| `docs_comments` | `status: "open"`, `since?`, `taskIds?` | scan indexed task review sets; imports legacy records (source branch only, not in the pinned 1.1.0 release) |
-| `docs_read` | `taskId`, `includeDrafts?` | task Docs set with editable Markdown, block ids and comments; imports legacy records |
+| `docs_comments` | `status: "open"`, `since?`, `taskIds?` | read-only scan of indexed task review sets (source branch only, not in the pinned 1.1.0 release) |
+| `docs_read` | `taskId`, `includeDrafts?` | read-only task Docs set with editable Markdown, block ids and comments |
 | `docs_publish` | `taskId`, `summary`, `baseRev`, `draft?`, `linked?`, `dispositions?`, `author?`, `timeZone?`, `operationId` | next Docs revision through the sanctioned publisher; one disposition per open comment |
 
 `docs_comments` returns an array of `{taskId, docId, rev, currentRev, outdated,
@@ -138,8 +137,8 @@ task that links a supporting doc holding the draft itself.
 The publisher refuses (code `DOCS_REFUSED`, with the `D0x` reason) drafts with
 raw HTML, a stale `baseRev`, or unanswered comments. It is the
 `packages/docs-publisher` code running against the fetched snapshots; it never
-writes the user's `review.json`. Readers union it with create-only review and
-disposition records and import its contents idempotently. `docs_read` reports
+writes the user's `review.json` or comment records. Readers combine existing
+OneDrive reviews and dispositions with immutable records in memory. `docs_read` reports
 `protocolVersion: 2` for this source version. Publishing claims the submitted reviews (the
 Docs app shows "Working"). A retried `operationId` is recognised from the
 revision it created. An interrupted multi-file publish is rolled back (body
@@ -173,38 +172,11 @@ runtime environment is also accepted (captured, then removed from the
 environment). Direct mode executes exactly the requests the broker plan would
 return, with the same re-read/re-plan loop.
 
-### Backup and import legacy Docs
+### Browser cache
 
-The source branch includes a direct-only `docs_backup_import` command. It
-snapshots all files under `docs/` to a timestamp-named `.sync.json` file in the OneDrive
-app folder, verifies every file's checksum and the uploaded backup, then imports
-and verifies legacy review and disposition records without changing the source
-files. Reuse the same `backupId` to resume; it never replaces the backup. It
-refuses a changing Docs tree, invalid backup or a backup larger than 35 MiB.
-This command is not in the pinned 1.1.0 release. Run it only after installing a
-release that includes it:
-
-```powershell
-'{"backupId":"20261218T120000Z-task609"}' | node package/packages/planner-tools/bin/planner.js docs_backup_import --device-code
-```
-
-The browser's Docs cache is separate from this OneDrive backup. The
-account-bound sync implementation refuses to bind an existing cache whose
-OneDrive ownership cannot be established, and retains older unscoped drafts.
-`docs_backup_import` does not establish ownership of browser data or recover
-those drafts. Do not clear the browser cache or drafts to work around this
-restriction without preserving and verifying them first.
-
-For investigation before a recovery workflow is available, the repository
-contains a read-only browser export in `scripts/docs-recovery-export.snippet.js`.
-Run that prebuilt file as a DevTools snippet on the Planner origin; no local
-Node dependencies are required. The source is `scripts/docs-recovery-export.js`;
-regenerate the snippet with
-`npx --no-install esbuild scripts/docs-recovery-export.js --bundle --platform=browser --format=iife --banner:js="/* Generated from scripts/docs-recovery-export.js; do not edit by hand. */" --outfile=scripts/docs-recovery-export.snippet.js`.
-Close other Planner windows and go offline first; verify the downloaded JSON locally. It
-contains private Docs text and drafts. The export checks for changes across two
-reads, but does not lock the browser, validate account ownership, stop later
-edits, or authorize a cache reset or import.
+OneDrive is the source of truth. Open Docs online once to populate its new
+offline cache. No export or migration is needed. The app does not read, upload
+or erase previous browser-only Docs drafts and cached files.
 
 ## Limits
 

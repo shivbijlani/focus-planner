@@ -6,7 +6,13 @@ import { enqueue } from './queue.js'
 import { createSyncEngine } from './engine.js'
 import { readLocalSnapshot, saveLocalReplica } from './localReplica.js'
 import { mdTableCodec } from './codecs/mdTable.js'
-import { mergeReviewRecords, reviewRecords, recordDigest } from '../../docs-core/src/reviewRecords.js'
+import { reviewRecords } from '../../docs-core/src/reviewRecords.js'
+import { docsManifest, queueDocsRecords, readDocsFile } from './docsCache.js'
+import { IndexedDbProvider } from '../../../src/storage/indexeddb-provider.js'
+import { createStore, get, set } from 'idb-keyval'
+import { setActiveProvider } from '../../../src/storage/storage.js'
+import { loadDoc, loadIndex, sendDrafts } from '../../../src/docs-app/docsStore.js'
+import { getTaskDocs } from '../../../src/docsIndex.js'
 
 const clouds = vi.hoisted(() => new Map())
 const makeProvider = vi.hoisted(() => id => ({
@@ -33,6 +39,7 @@ const makeProvider = vi.hoisted(() => id => ({
   },
   async createOnly(_provider, name, content) {
     const cloud = _provider.pinnedCloud || clouds.get(id)
+    if (cloud.error) throw cloud.error
     if (cloud.files.has(name)) return { conflict: true }
     cloud.writes.push(name)
     cloud.files.set(name, content)
@@ -77,11 +84,11 @@ async function cycle(order = ['onedrive', 'google-drive'], sourceKey = 's1') {
   await work
 }
 
-async function barrier(mode, paths = [], { sourceKey = 's1', legacySeeds, localDocs } = {}) {
+async function barrier(mode, paths = [], { sourceKey = 's1', provider = 'onedrive' } = {}) {
   let work
   let reply
   events.get('message')({
-    data: { type: 'docs-barrier', provider: { id: 'onedrive' }, mode, paths, sourceKey, legacySeeds, localDocs },
+    data: { type: 'docs-barrier', provider: { id: provider }, mode, paths, sourceKey },
     ports: [{ postMessage: result => { reply = result } }],
     waitUntil: promise => { work = promise },
   })
@@ -102,9 +109,27 @@ function device(initial = {}) {
   }
 }
 
-async function bindForTest(sourceKey = 's1', names = []) {
-  await idbSet('meta', `docs-binding:${sourceKey}`, await recordDigest('account-a'))
-  for (const name of names) await idbSet('meta', `docs-owner:${name}`, sourceKey)
+const emptyIndex = JSON.stringify({ version: 1, docs: {}, tasks: {} })
+
+function publish(cloud, rev) {
+  const at = '2026-12-19T00:00:00Z'
+  const index = JSON.stringify({
+    version: 1, tasks: { 204: 'd-abcdef' },
+    docs: { 'd-abcdef': { rev, task: 204, primary: true, title: 'PARS', updatedAt: at, links: [] } },
+  })
+  cloud.files.set('docs/index.json', index)
+  cloud.files.set('docs/d-abcdef/doc.md', `<!-- docs v1 id=d-abcdef rev=${rev} published=${at} by=fp-docs -->\n# PARS\n\n<!-- @b1 -->\nBody ${rev}`)
+  cloud.files.set('docs/d-abcdef/response.json', JSON.stringify({
+    version: 1, rev, dispositions: {}, revisions: [{ rev, at, summary: 'Update' }],
+  }))
+  return index
+}
+
+async function queueReadReceipt() {
+  const [record] = await reviewRecords(JSON.stringify({ version: 1, readRev: 1, comments: {}, reviews: {} }))
+  const path = `docs/d-abcdef/${record.name}`
+  await queueDocsRecords('s1', [{ name: path, content: record.content }])
+  return { path, content: record.content }
 }
 
 beforeEach(async () => {
@@ -129,36 +154,34 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  setActiveProvider(null)
   vi.useRealTimers()
   vi.unstubAllGlobals()
   clouds.clear()
 })
 
 describe('actual service worker: device + OneDrive + Google Drive', () => {
-  it('does not mirror private Docs migration backups into other sync targets', async () => {
-    const name = 'docs-backup-20261218T120000Z-task609.sync.json'
-    clouds.get('onedrive').files.set(name, 'backup snapshot')
-    await cycle()
-    await cycle()
-    expect((await readLocalSnapshot(name)).content).toBeNull()
-    expect(clouds.get('google-drive').files.has(name)).toBe(false)
-  })
-
-  it('continues pulling unrelated files when a Docs conflict blocks a push', async () => {
+  it('keeps old mirror files and queue entries out of both clouds while planner sync continues', async () => {
     const cloud = clouds.get('onedrive')
-    cloud.files.set('docs/index.json', 'remote index')
+    cloud.files.set('docs/index.json', emptyIndex)
     cloud.files.set('note.md', 'remote note')
     await saveLocalReplica('docs/index.json', 'local index')
     await enqueue('docs/index.json')
-    await cycle(['onedrive'])
+    await saveLocalReplica('sync-conflicts/docs/private.md', 'old conflict')
+    await idbSet('meta', 'pending:onedrive', ['sync-conflicts/docs/private.md'])
+    await cycle()
+    await cycle()
     expect((await readLocalSnapshot('note.md')).content).toBe('remote note')
-    expect(cloud.files.get('docs/index.json')).toBe('remote index')
-    expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'error' })
+    expect(clouds.get('google-drive').files.get('note.md')).toBe('remote note')
+    expect(cloud.files.get('docs/index.json')).toBe(emptyIndex)
+    expect(await readDocsFile('s1', 'docs/index.json')).toBe(emptyIndex)
+    expect(cloud.files.has('sync-conflicts/docs/private.md')).toBe(false)
+    expect(clouds.get('google-drive').files.has('docs/index.json')).toBe(false)
+    expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'synced' })
   })
 
-  it('preserves both stale local and remote Docs comments in immutable records', async () => {
+  it('never overwrites OneDrive with a stale review from an old tab', async () => {
     const name = 'docs/d-abcdef/review.json'
-    await bindForTest('s1', [name])
     const cloud = clouds.get('onedrive')
     const makeReview = id => JSON.stringify({
       version: 1, readRev: 1,
@@ -167,65 +190,72 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     })
 
     cloud.files.set(name, makeReview('remote'))
+    publish(cloud, 3)
+    expect((await barrier('pull')).ok).toBe(true)
     await idbSet('meta', `mtime:onedrive:${name}`, 1)
     await saveLocalReplica(name, makeReview('local'))
     await enqueue(name)
     await cycle(['onedrive'])
     expect(cloud.files.get(name)).toBe(makeReview('remote'))
-    const records = [...cloud.files].filter(([path]) => path.includes('/review-record-'))
-      .map(([path, content]) => ({ name: path.split('/').at(-1), content }))
-    const review = await mergeReviewRecords(cloud.files.get(name), records)
-    expect(Object.keys(review.comments).sort()).toEqual(['c_local', 'c_remote'])
-    cloud.files.set(name, makeReview('local'))
-    const afterStaleWrite = await mergeReviewRecords(cloud.files.get(name), records)
-    expect(Object.keys(afterStaleWrite.comments).sort()).toEqual(['c_local', 'c_remote'])
+    expect(cloud.writes).toEqual([])
+    expect((await readLocalSnapshot(name)).content).toBe(makeReview('local'))
+    expect(await readDocsFile('s1', name)).toBe(makeReview('remote'))
   })
 
-  it('must refuse to import account A cached comments after reconnecting account B under the same source ID', async () => {
-    const name = 'docs/d-abcdef/review.json'
-    const review = JSON.stringify({
-      version: 1, readRev: 1,
-      reviews: { rv_a: { submittedAt: '2026-12-19T00:00:00.000Z', rev: 1 } },
-      comments: { c_a: { rev: 1, anchor: { block: 'b1', quote: 'Private' }, intent: 'note', body: 'Account A only', createdAt: '2026-12-19T00:00:00.000Z', reviewId: 'rv_a', status: 'open', clock: 1 } },
-    })
-    clouds.get('onedrive').files.set(name, review)
+  it('refuses to upload account A records to B under the same source ID', async () => {
     expect(await barrier('pull')).toMatchObject({ ok: true })
-    await saveLocalReplica(name, review, { sourceKey: 's1' })
+    const { path } = await queueReadReceipt()
     clouds.set('onedrive', { account: 'account-b', files: new Map(), writes: [], error: null, onRead: null })
-    const result = await barrier('pull', [], { sourceKey: 's1', legacySeeds: { [name]: review } })
+    expect((await barrier('pull')).ok).toBe(false)
+    expect((await barrier('push', [path])).ok).toBe(false)
     expect([...clouds.get('onedrive').files.keys()]).toEqual([])
-    expect(result.ok).toBe(false)
   })
 
-  it('refuses an unknown-provenance cache without importing or overwriting it', async () => {
+  it('starts fresh from OneDrive and ignores late writes from old tabs even across restart', async () => {
     const name = 'docs/index.json'
-    const old = 'unverified local cache'
-    await saveLocalReplica(name, old)
-    clouds.get('onedrive').files.set(name, 'different remote cache')
-    const result = await barrier('pull', [], { localDocs: [name] })
-    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/unknown account ownership/) })
-    expect((await readLocalSnapshot(name)).content).toBe(old)
+    const legacy = createStore('focus-planner', 'files')
+    await set(name, 'r1', legacy)
+    await saveLocalReplica(name, 'r1')
+    await idbSet('meta', 'docs-binding:s1', 'unverified old binding')
+    const browser = new IndexedDbProvider()
+    browser.setDocsSource('s1')
+    expect(await browser.read(name)).toBe('')
+    const index = publish(clouds.get('onedrive'), 3)
+    expect((await barrier('pull')).ok).toBe(true)
+    expect(await browser.read(name)).toBe(index)
+    expect(await browser.read('docs/d-abcdef/doc.md')).toContain('Body 3')
+    expect(await browser.listDir('docs')).toEqual(['index.json'])
+    await set(name, 'late edit', legacy)
+    await saveLocalReplica(name, 'late edit')
+    await enqueue(name)
+    vi.resetModules()
+    await loadWorker()
+    await cycle(['onedrive'])
+    expect(await browser.read(name)).toBe(index)
+    expect(await get(name, legacy)).toBe('late edit')
     expect(clouds.get('onedrive').writes).toEqual([])
-    expect(await idbGet('meta', 'docs-binding:s1')).toBeUndefined()
+    browser.setDocsSource('s2')
+    expect(await browser.read(name)).toBe('')
   })
 
-  it('does not import cached A reviews through background sync after switching to B', async () => {
-    const name = 'docs/d-abcdef/review.json'
-    const review = JSON.stringify({
-      version: 1, readRev: 1,
-      reviews: { rv_a: { submittedAt: '2026-12-19T00:00:00.000Z', rev: 1 } },
-      comments: { c_a: { rev: 1, anchor: { block: 'b1', quote: 'Private' }, intent: 'note', body: 'Account A only', createdAt: '2026-12-19T00:00:00.000Z', reviewId: 'rv_a', status: 'open', clock: 1 } },
-    })
+  it('retries only new pending records on the bound OneDrive after reconnect', async () => {
     expect(await barrier('pull')).toMatchObject({ ok: true })
-    await saveLocalReplica(name, review, { sourceKey: 's1' })
-    await enqueue(name)
+    const { path, content } = await queueReadReceipt()
+    const a = clouds.get('onedrive')
     const b = { account: 'account-b', files: new Map([['note.md', 'B note']]), writes: [], error: null }
     clouds.set('onedrive', b)
     await cycle(['onedrive'])
     expect([...b.files.keys()]).toEqual(['note.md'])
-    expect((await readLocalSnapshot(name)).content).toBe(review)
+    expect((await docsManifest('s1')).pending).toEqual([path])
     expect((await readLocalSnapshot('note.md')).content).toBe('B note')
     expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'error' })
+    clouds.set('onedrive', a)
+    vi.resetModules()
+    await loadWorker()
+    await cycle()
+    expect(a.files.get(path)).toBe(content)
+    expect(clouds.get('google-drive').files.has(path)).toBe(false)
+    expect((await docsManifest('s1')).pending).toEqual([])
   })
 
   it('pins a Docs operation to A and fails its acknowledgment if the account changes mid-pull', async () => {
@@ -237,20 +267,58 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     const result = await barrier('pull')
     expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/account changed/) })
     expect([...b.files.keys()]).toEqual([])
-    expect(a.writes.some(path => path.includes('/review-record-'))).toBe(true)
+    expect(a.writes).toEqual([])
+    expect(await docsManifest('s1')).toBeUndefined()
   })
 
-  it('acknowledges a Docs pull only after the remote content reaches the mirror', async () => {
+  it('keeps the last complete snapshot if a download fails mid-refresh', async () => {
     const cloud = clouds.get('onedrive')
-    cloud.files.set('docs/index.json', 'new index')
-    await bindForTest('s1', ['docs/index.json'])
-    await saveLocalReplica('docs/index.json', 'old index', { sourceKey: 's1' })
-    const result = await barrier('pull')
-    expect(result).toMatchObject({ ok: true, changed: ['docs/index.json'] })
-    expect((await readLocalSnapshot('docs/index.json')).content).toBe('new index')
+    const index = publish(cloud, 3)
+    expect((await barrier('pull')).ok).toBe(true)
+    publish(cloud, 4)
+    cloud.onRead = name => { if (name.endsWith('doc.md')) throw new Error('interrupted') }
+    expect(await barrier('pull')).toMatchObject({ ok: false, error: 'interrupted' })
+    expect(await readDocsFile('s1', 'docs/index.json')).toBe(index)
+    expect(await readDocsFile('s1', 'docs/d-abcdef/doc.md')).toContain('Body 3')
   })
 
-  it('resolves the engine barrier only after applying the mirror to the active store', async () => {
+  it('does not acknowledge a partial publication as fresh or replace the offline copy', async () => {
+    const cloud = clouds.get('onedrive')
+    const index = publish(cloud, 3)
+    cloud.files.delete('docs/d-abcdef/doc.md')
+    expect((await barrier('pull')).ok).toBe(false)
+    expect(await docsManifest('s1')).toBeUndefined()
+    publish(cloud, 3)
+    expect((await barrier('pull')).ok).toBe(true)
+    const oldResponse = cloud.files.get('docs/d-abcdef/response.json')
+    publish(cloud, 4)
+    cloud.files.set('docs/d-abcdef/response.json', oldResponse)
+    expect(await barrier('pull')).toMatchObject({ ok: false, error: expect.stringMatching(/revision does not match/) })
+    expect(await readDocsFile('s1', 'docs/index.json')).toBe(index)
+    expect(await readDocsFile('s1', 'docs/d-abcdef/doc.md')).toContain('Body 3')
+    publish(cloud, 4)
+    expect((await barrier('pull')).ok).toBe(true)
+    expect(await readDocsFile('s1', 'docs/d-abcdef/doc.md')).toContain('Body 4')
+  })
+
+  it('preserves a queued record created by another tab during a pull', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.files.set('docs/index.json', emptyIndex)
+    expect((await barrier('pull')).ok).toBe(true)
+    let record
+    cloud.onRead = async () => { record = await queueReadReceipt() }
+    expect((await barrier('pull')).ok).toBe(true)
+    expect((await docsManifest('s1')).pending).toEqual([record.path])
+    expect(await readDocsFile('s1', record.path)).toBe(record.content)
+  })
+
+  it('does not bind a direct source or Google Drive', async () => {
+    expect((await barrier('pull', [], { sourceKey: null })).ok).toBe(false)
+    expect((await barrier('pull', [], { provider: 'google-drive' })).ok).toBe(false)
+    expect(await docsManifest('s1')).toBeUndefined()
+  })
+
+  it('resolves the engine barrier only after the new cache is readable without replaying old browser files', async () => {
     const values = new Map([['folder-sync:intended-providers', '["onedrive"]']])
     vi.stubGlobal('localStorage', {
       getItem: key => values.get(key) ?? null,
@@ -264,21 +332,21 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
       } }],
     } })
     const local = device({ 'docs/index.json': 'old index' })
-    await bindForTest('s1', ['docs/index.json'])
     const engine = createSyncEngine({ localAdapter: local, providers: [{ id: 'onedrive' }], deferLocalInit: true, redirectUri: '' })
     await engine.initLocal()
-    clouds.get('onedrive').files.set('docs/index.json', 'new index')
+    clouds.get('onedrive').files.set('docs/index.json', emptyIndex)
     let release, entered
-    const writing = new Promise(resolve => { entered = resolve })
+    const reading = new Promise(resolve => { entered = resolve })
     const blocked = new Promise(resolve => { release = resolve })
-    local.writeFile = async (name, content) => { entered(); await blocked; local.files.set(name, content) }
+    clouds.get('onedrive').onRead = async () => { entered(); await blocked }
     let settled = false
     const pulling = engine.docsBarrier('onedrive', 'pull').then(value => { settled = true; return value })
-    await writing
+    await reading
     expect(settled).toBe(false)
     release()
     await pulling
-    expect(local.files.get('docs/index.json')).toBe('new index')
+    expect(await readDocsFile('s1', 'docs/index.json')).toBe(emptyIndex)
+    expect(local.files.get('docs/index.json')).toBe('old index')
   })
 
   it('does not apply an in-flight Docs pull to a different active source', async () => {
@@ -293,7 +361,6 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     } })
     const a = device({ 'docs/index.json': 'same old index' })
     const b = device({ 'docs/index.json': 'same old index' })
-    await bindForTest('source-a', ['docs/index.json'])
     let active = a
     const adapter = {
       ...a,
@@ -307,7 +374,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     const engine = createSyncEngine({ localAdapter: adapter, providers: [{ id: 'onedrive' }], deferLocalInit: true, redirectUri: '' })
     await engine.initLocal()
     const cloud = clouds.get('onedrive')
-    cloud.files.set('docs/index.json', 'new account A index')
+    cloud.files.set('docs/index.json', emptyIndex)
     let release, entered
     const reading = new Promise(resolve => { entered = resolve })
     const blocked = new Promise(resolve => { release = resolve })
@@ -317,6 +384,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     active = b
     release()
     await expect(pulling).rejects.toThrow('storage source changed')
+    expect(await readDocsFile('source-b', 'docs/index.json')).toBeUndefined()
     expect(b.files.get('docs/index.json')).toBe('same old index')
     await remoteUpdate({ data: { type: 'remote-update', name: 'docs/index.json' } })
     expect(b.files.get('docs/index.json')).toBe('same old index')
@@ -335,7 +403,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
 
   it('serializes concurrent Docs barriers', async () => {
     const cloud = clouds.get('onedrive')
-    cloud.files.set('docs/index.json', 'remote index')
+    cloud.files.set('docs/index.json', emptyIndex)
     let release, entered
     const reading = new Promise(resolve => { entered = resolve })
     const blocked = new Promise(resolve => { release = resolve })
@@ -356,16 +424,73 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
   })
 
   it('pushes immutable records before acknowledging and rejects invalid records', async () => {
-    const review = JSON.stringify({ version: 1, readRev: 1, comments: {}, reviews: {} })
-    const [record] = await reviewRecords(review)
-    const name = `docs/d-abcdef/${record.name}`
-    await bindForTest('s1')
-    await saveLocalReplica(name, record.content, { sourceKey: 's1' })
+    expect((await barrier('pull')).ok).toBe(true)
+    const { path: name, content } = await queueReadReceipt()
     expect(await barrier('push', [name])).toMatchObject({ ok: true })
-    expect(clouds.get('onedrive').files.get(name)).toBe(record.content)
-    await saveLocalReplica(name, 'invalid')
-    expect(await barrier('push', [name])).toMatchObject({ ok: false })
-    expect(clouds.get('onedrive').files.get(name)).toBe(record.content)
+    expect(clouds.get('onedrive').files.get(name)).toBe(content)
+    await expect(queueDocsRecords('s1', [{ name, content: 'invalid' }])).rejects.toThrow('Invalid Docs record')
+    expect((await barrier('push', ['docs/d-abcdef/review.json'])).ok).toBe(false)
+  })
+
+  it('sends a new browser review in one batch and reads it back from OneDrive on a fresh device', async () => {
+    const cloud = clouds.get('onedrive')
+    publish(cloud, 3)
+    const browser = new IndexedDbProvider()
+    setActiveProvider(browser, 's1')
+    expect((await barrier('pull')).ok).toBe(true)
+    const draft = { id: 'c_new', rev: 3, intent: 'note', body: 'Check', anchor: { block: 'b1', quote: 'Body 3' } }
+    const { paths } = await sendDrafts('d-abcdef', [draft], 3)
+    expect(paths).toHaveLength(2)
+    expect((await docsManifest('s1')).pending).toEqual(paths)
+    expect(cloud.writes).toEqual([])
+    expect((await barrier('push', paths)).ok).toBe(true)
+    expect(cloud.writes).toEqual(paths)
+    expect(cloud.files.has('docs/d-abcdef/review.json')).toBe(false)
+    const [receipt] = await reviewRecords(JSON.stringify({ version: 1, readRev: 3, comments: {}, reviews: {} }))
+    cloud.files.set(`docs/d-abcdef/${receipt.name}`, receipt.content)
+    const other = new IndexedDbProvider()
+    setActiveProvider(other, 's2')
+    expect((await barrier('pull', [], { sourceKey: 's2' })).ok).toBe(true)
+    const doc = await loadDoc('d-abcdef', await loadIndex())
+    expect(doc.review.comments.c_new).toMatchObject({ rev: 3, body: 'Check' })
+    expect((await getTaskDocs(other)).tasks[204]).toMatchObject({ unread: false, rev: 3 })
+  })
+
+  it('keeps failed sends pending through restart and only accepts an identical record on retry', async () => {
+    const cloud = clouds.get('onedrive')
+    publish(cloud, 3)
+    expect((await barrier('pull')).ok).toBe(true)
+    const { path, content } = await queueReadReceipt()
+    cloud.error = new Error('offline')
+    expect(await barrier('push', [path])).toMatchObject({ ok: false, error: 'offline' })
+    vi.resetModules()
+    await loadWorker()
+    cloud.error = null
+    cloud.files.set(path, 'conflicting content')
+    expect(await barrier('push', [path])).toMatchObject({ ok: false, error: expect.stringMatching(/conflict/) })
+    expect(cloud.files.get(path)).toBe('conflicting content')
+    expect((await docsManifest('s1')).pending).toEqual([path])
+    cloud.files.set(path, content)
+    expect((await barrier('push', [path])).ok).toBe(true)
+    expect((await docsManifest('s1')).pending).toEqual([])
+    expect(cloud.writes).toEqual([])
+  })
+
+  it('still pushes an unrelated planner edit while a Docs refresh is stalled', async () => {
+    const cloud = clouds.get('onedrive')
+    publish(cloud, 3)
+    let release, entered
+    const reading = new Promise(resolve => { entered = resolve })
+    const blocked = new Promise(resolve => { release = resolve })
+    cloud.onRead = async name => { if (name === 'docs/index.json') { entered(); await blocked } }
+    const pulling = barrier('pull')
+    await reading
+    await saveLocalReplica('note.md', 'new note')
+    await enqueue('note.md')
+    await cycle(['onedrive'])
+    expect(cloud.files.get('note.md')).toBe('new note')
+    release()
+    expect((await pulling).ok).toBe(true)
   })
 
   it('resumes a large restore across bounded pull batches without losing downloaded progress', async () => {

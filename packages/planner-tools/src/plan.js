@@ -17,7 +17,7 @@ export const MAX_ATTEMPTS = 6
 
 const READ_FILE_INSTRUCTIONS = 'GET this URL through the secure Graph broker (Authorization substituted on egress). From the JSON take "id", "eTag" and "@microsoft.graph.downloadUrl"; download that URL WITHOUT any Authorization header; then GET the metadata URL again and use the content only if id and eTag are unchanged (otherwise repeat). Supply snapshots[filename] = {"content": <UTF-8 text>, "id": ..., "etag": ...}. Only a confirmed HTTP 404 becomes {"content": null, "id": null, "etag": null}.'
 const READ_LIST_INSTRUCTIONS = 'GET this URL through the secure Graph broker and follow every "@odata.nextLink". Supply snapshots[<this filename, ending in "/">] = {"names": [every value[].name]}. A confirmed HTTP 404 becomes {"names": []}.'
-const AFTER_WRITE = 'Execute the writes in order, each exactly as given. For CREATE_ONLY_UPLOAD, POST the session request and PUT bytes to its returned uploadUrl without Authorization. For conditional PUTs keep If-Match / If-None-Match. Stop at the first non-2xx response. Afterwards, whatever happened (success, 409, 412, timeout), discard ALL snapshots, read again and call this tool again with the same tool, arguments and operationId. Only state "already_applied" or "read_complete" means the operation is verified. On 401/403 stop and ask the user to reconnect; never retry without the precondition headers.'
+const AFTER_WRITE = 'Execute the writes in order, each exactly as given. For CREATE_ONLY_UPLOAD, POST the session request and PUT bytes to its returned uploadUrl without Authorization. For conditional PUTs keep If-Match / If-None-Match. Stop at the first non-2xx response. Afterwards, whatever happened (success, 409, 412, timeout), discard ALL snapshots, read again and call this tool again with the same tool, arguments and operationId. Only state "already_applied" means the change is saved. On 401/403 stop and ask the user to reconnect; never retry without the precondition headers.'
 
 function readRequest(name) {
   assertReadable(name)
@@ -101,7 +101,6 @@ export async function planTool(request, { now = Date.now() } = {}) {
   let computed
   try {
     computed = await op.compute(args, snapshots, { now })
-    if (op.readOnly && !Array.isArray(computed?.writes)) computed = { result: computed, writes: [] }
   } catch (error) {
     // Operations that discover what to read as they go (Docs) ask for more files this way.
     if (error instanceof ToolError && error.code === 'NEEDS_READS') {
@@ -109,7 +108,7 @@ export async function planTool(request, { now = Date.now() } = {}) {
     }
     throw error
   }
-  if (op.readOnly && !computed.writes.length) return { state: 'read_complete', tool, result: computed.result }
+  if (op.readOnly) return { state: 'read_complete', tool, result: computed }
   if (!computed.writes.length) {
     return { state: 'already_applied', tool, result: computed.result, guidance: computed.appliedGuidance || 'Verified on OneDrive. You may report this change as saved.' }
   }

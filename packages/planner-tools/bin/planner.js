@@ -6,7 +6,6 @@ import { planTool, runTool } from '../src/plan.js'
 import { graphClient } from '../src/graph.js'
 import { deviceAuth, environmentAuth } from '../src/auth.js'
 import { protocol } from '../src/protocol.js'
-import { backupAndImportDocs } from '../src/docsMigration.js'
 
 const HELP = `planner ${VERSION} - Focus Planner agent tools (Node 22+)
 
@@ -15,8 +14,6 @@ const HELP = `planner ${VERSION} - Focus Planner agent tools (Node 22+)
   planner mcp [--device-code]        Stdio MCP with direct Graph access
   planner <tool> [--device-code] < arguments.json
                                      One-shot direct call; tools: ${Object.keys(OPERATIONS).join(', ')}
-  planner docs_backup_import [--device-code] < arguments.json
-                                     Back up all Docs files, verify, then import legacy reviews.
 
 Direct mode signs in with --device-code or reads PLANNER_ACCESS_TOKEN from the
 runtime environment (never from arguments). Output is JSON on stdout; errors are
@@ -42,14 +39,8 @@ async function main() {
     if (flags.length) throw new ToolError('INVALID_INPUT', 'plan takes no flags.')
     return void process.stdout.write(`${JSON.stringify(await planTool(await readStdin()))}\n`)
   }
-  if (command !== 'mcp' && command !== 'docs_backup_import' && !Object.hasOwn(OPERATIONS, command)) throw new ToolError('INVALID_INPUT', 'Unknown command. Run "planner --help".')
-  const getAccessToken = broker ? null : flags.includes('--device-code') ? await deviceAuth() : environmentAuth()
-  if (command === 'docs_backup_import') {
-    const args = await readStdin()
-    if (!args || Object.keys(args).some(key => key !== 'backupId')) throw new ToolError('INVALID_INPUT', 'docs_backup_import accepts only backupId.')
-    return void process.stdout.write(`${JSON.stringify(await backupAndImportDocs({ ...args, getAccessToken }))}\n`)
-  }
-  const client = broker ? null : graphClient({ getAccessToken })
+  if (command !== 'mcp' && !Object.hasOwn(OPERATIONS, command)) throw new ToolError('INVALID_INPUT', 'Unknown command. Run "planner --help".')
+  const client = broker ? null : graphClient({ getAccessToken: flags.includes('--device-code') ? await deviceAuth() : environmentAuth() })
   if (command === 'mcp') {
     const handle = protocol({ brokerMode: broker, client })
     // Sequential dispatch: one change at a time per process.

@@ -76,12 +76,20 @@ Focus Planner/
     d-9a1c0q/ …
 ```
 
-New clients union the legacy seed and content-addressed records, validate each
-record's hash, and idempotently import legacy entries as create-only records.
+Readers combine existing OneDrive data and content-addressed records in memory,
+validating each record's hash. Reads never create or migrate records.
 OneDrive record creation uses upload sessions with `conflictBehavior=fail`; an
-existing same-name file is checked for identical content. Old clients can still
-race each other on the legacy seed before it is imported. Until old publishers
-are upgraded they cannot see records created by new clients.
+existing same-name file is checked for identical content. Publishers must
+support the record protocol to see new comments.
+
+Browser Storage starts with a fresh, source-scoped Docs cache in `folder-sync`
+IndexedDB, bound to the OneDrive drive and app folder. The first online pull
+seeds the cache. Later opens show cached content immediately while checking
+OneDrive. A pull commits files and their manifest together. The planner mirror,
+old dirty queue and previous draft keys are not inputs to this cache. Comments
+require a successful refresh, and Send rechecks the revision before queuing
+and immediately pushing the new records. A failed push leaves them pending.
+
 Disposition records become visible only after a publication marker is written
 following the revision and registry updates. Markers link to the previous
 publication, so an interrupted or overwritten publication cannot silently
@@ -277,7 +285,7 @@ fp-docs lint     --draft .\primary.md
 
 **Phase 3 — comments (L)**
 8. Selection pill (💬 / ✅), tap-hold fallback, comment sheet, Custom Highlight rendering.
-9. Legacy review seed plus immutable per-item records, imported and synchronized
+9. Read existing OneDrive reviews and sync new immutable per-item records
    without overwriting `review.json`.
 10. Comments panel (Open/Outdated/Resolved, reopen), Send-to-agent batching, dispositions shown inline.
 

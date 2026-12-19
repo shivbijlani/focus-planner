@@ -74,19 +74,19 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'docs_comments',
-    description: 'Scan indexed task review sets for open or needs-you comments. Imports legacy review data as immutable records before returning.',
+    description: 'Scan indexed task review sets for open or needs-you comments.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['status'], properties: {
       status: { type: 'string', enum: ['open'] },
       since: { type: 'string', description: 'Inclusive UTC creation timestamp, e.g. 2026-10-21T17:00:00Z.' },
       taskIds: { type: 'array', items: taskId, description: 'Optional task numbers; omitted scans every task review set.' },
     } },
-    annotations: mutation,
+    annotations: readOnly,
   },
   {
     name: 'docs_read',
-    description: 'Read the task\'s Docs set and comments. Imports legacy review data as immutable records before returning.',
+    description: 'Read the task\'s Docs set and comments.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'], properties: { taskId, includeDrafts: { type: 'boolean', description: 'Default true; false returns only status and comments.' } } },
-    annotations: mutation,
+    annotations: readOnly,
   },
   {
     name: 'docs_publish',

@@ -20,6 +20,21 @@ afterEach(() => {
 })
 
 describe('Docs cache-first sync', () => {
+  it('waits for the first online snapshot before rendering an uncached direct link', async () => {
+    let finish
+    mocks.syncDocs.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    mocks.loadIndex.mockResolvedValueOnce(null).mockResolvedValue({ docs: { 'd-aaaaaa': { title: 'Fresh' } } })
+    window.history.replaceState({}, '', '#/d/d-aaaaaa')
+    const bootStorage = async () => ({
+      hasSources: true, syncEligible: true, draftScope: { accountId: 'account', sourceId: 'source' },
+    })
+    render(<DocsApp bootStorage={bootStorage} />)
+    expect(await screen.findByText('Syncing latest...')).toBeTruthy()
+    expect(screen.queryByText(/Cached document/)).toBeNull()
+    finish({ accountKey: 'account-a' })
+    expect(await screen.findByText('Cached document: d-aaaaaa')).toBeTruthy()
+  })
+
   it('renders the cached document while an acknowledged pull is pending, then refreshes', async () => {
     let finish
     const pull = new Promise(resolve => { finish = resolve })

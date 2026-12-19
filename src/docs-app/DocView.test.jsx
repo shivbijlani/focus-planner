@@ -6,7 +6,7 @@ import { blockAnchor, selectionToAnchor } from './selection.js'
 import { loadDoc, loadDrafts, loadHistory, saveDrafts, sendDrafts } from './docsStore.js'
 
 vi.mock('./docsStore.js', () => ({
-  loadDoc: vi.fn(), loadHistory: vi.fn(), loadDrafts: vi.fn(() => []), legacyDraftNotice: () => null,
+  loadDoc: vi.fn(), loadHistory: vi.fn(), loadDrafts: vi.fn(() => []),
   saveDrafts: vi.fn(), sendDrafts: vi.fn(), markRead: vi.fn(), reopen: vi.fn(),
   loadPendingSend: () => null, savePendingSend: vi.fn(),
 }))
@@ -167,13 +167,32 @@ describe('Docs keyboard commenting', () => {
     expect(loadDrafts).not.toHaveBeenCalled()
     expect(saveDrafts).not.toHaveBeenCalled()
     expect(sendDrafts).not.toHaveBeenCalled()
-    expect(loadDoc).toHaveBeenCalledWith('d-keyboard', { docs: {} }, { importLegacy: false })
+    expect(loadDoc).toHaveBeenCalledWith('d-keyboard', { docs: {} })
   })
 
   it('does not send an anchor when the document changed during the freshness check', async () => {
     await open()
     key(blocks()[0], 'a')
     loadDoc.mockResolvedValueOnce({ text: 'revision 3', parsed: { ...parsed, header: { rev: 3 } }, review, response: { rev: 3 } })
+    fireEvent.click(screen.getByRole('button', { name: /Send to agent/ }))
+    await screen.findByText(/document changed/i)
+    expect(sendDrafts).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original anchor revision when the document refreshes while composing', async () => {
+    const props = {
+      docId: 'd-keyboard', draftScope: scope, index: { docs: {} },
+      syncState: 'synced', refreshLatest: async () => ({ docs: {} }),
+    }
+    const view = render(<DocView {...props} />)
+    await screen.findByRole('article')
+    key(blocks()[0], 'c')
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'About r2' } })
+    loadDoc.mockResolvedValue({ text: 'revision 3', parsed: { ...parsed, header: { rev: 3 } }, review, response: { rev: 3 } })
+    view.rerender(<DocView {...props} reloadKey={1} />)
+    await screen.findByText('r3')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    expect(lastDrafts()[0].rev).toBe(2)
     fireEvent.click(screen.getByRole('button', { name: /Send to agent/ }))
     await screen.findByText(/document changed/i)
     expect(sendDrafts).not.toHaveBeenCalled()

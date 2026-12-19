@@ -11,7 +11,7 @@ import {
   validateIndexText, validateResponseText, validateReviewText as validateCoreReviewText, DOCS_LIMITS, fencedLineMask,
   commentStatus, placeComment,
   deriveDocState, splitLines, walkVisibleLines,
-  mergeReviewRecords, reviewRecords, isReviewRecord, serializeReview,
+  mergeReviewRecords, isReviewRecord,
   dispositionRecords, mergeDispositionRecords, isDispositionRecord, isPublicationRecord, publicationRecord,
 } from '@focus/docs-core'
 import { acquireLock, releaseLock } from './lock.js'
@@ -242,8 +242,7 @@ async function readFileText(root, relative, io = fs.promises) {
 
 export async function readReview(root, id, io = fs.promises) {
   const legacyText = await readFileText(root, reviewPath(id), io)
-  let legacy
-  try { legacy = validateReviewText(legacyText) } catch (error) {
+  try { validateReviewText(legacyText) } catch (error) {
     if (error instanceof DocsPublisherError) throw error
     fail('D09 data', error.message, `repair docs/${id}/review.json`)
   }
@@ -257,16 +256,12 @@ export async function readReview(root, id, io = fs.promises) {
     name,
     content: await readFileText(root, `docs/${id}/${name}`, io),
   })))
-  const merged = await mergeReviewRecords(legacyText, records)
-  await importRecords(root, id, io, records, await reviewRecords(serializeReview(legacy)))
-  return merged
+  return mergeReviewRecords(legacyText, records)
 }
 
-async function importRecords(root, id, io, existing, incoming) {
-  const known = new Set(existing.map(record => record.name))
+async function createRecords(root, id, io, incoming) {
   const dir = path.join(root, 'docs', id)
   for (const record of incoming) {
-    if (known.has(record.name)) continue
     const filename = path.join(dir, record.name)
     try { await io.writeFile(filename, record.content, { flag: 'wx' }) } catch (error) {
       if (error.code !== 'EEXIST') throw error
@@ -289,9 +284,7 @@ export async function readResponse(root, id, io = fs.promises) {
     name,
     content: await readFileText(root, `docs/${id}/${name}`, io),
   })))
-  const merged = await mergeDispositionRecords(response, records)
-  await importRecords(root, id, io, records, await dispositionRecords(response))
-  return merged
+  return mergeDispositionRecords(response, records)
 }
 
 function validateLinks(links, index, creatingId = null) {
@@ -813,7 +806,7 @@ export async function publishUnlocked({
     for (const docId of reviewIds) {
       const review = await readReview(root, docId, io)
       const staged = pending.get(docId)
-      const response = staged?.response || validateResponseText(await readFileText(root, responsePath(docId), io))
+      const response = staged?.response || await readResponse(root, docId, io)
       assertReviewBinding(review, response, docId)
       for (const [commentId, comment] of Object.entries(review.comments)) {
         if (commentStatus(comment, response.dispositions[commentId]) === 'open' && !partial) {
@@ -848,7 +841,7 @@ export async function publishUnlocked({
 
   for (const target of allDrafts) {
     const staged = pending.get(target.id)
-    await importRecords(root, target.id, io, [], await dispositionRecords(staged.response, { publicationId, onlyRev: staged.response.rev }))
+    await createRecords(root, target.id, io, await dispositionRecords(staged.response, { publicationId, onlyRev: staged.response.rev }))
   }
   const changes = [
     ...historyWrites,
@@ -868,7 +861,7 @@ export async function publishUnlocked({
   await writeAtomically(changes, { io })
   for (const target of allDrafts) {
     const staged = pending.get(target.id)
-    await importRecords(root, target.id, io, [], [await publicationRecord(publicationId, staged.response.rev, staged.parentPublication)])
+    await createRecords(root, target.id, io, [await publicationRecord(publicationId, staged.response.rev, staged.parentPublication)])
   }
   for (const target of allDrafts) await trimHistory(root, target.id, io)
   return { ...output[0], linked: output.slice(1) }

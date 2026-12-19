@@ -10,7 +10,7 @@ const contentOf = entry => entry && !entry.deleted ? entry.content : null
 export const readAppliedContent = name => idbGet(STORE, `applied:${name}`)
 export const rememberAppliedContent = (name, content) => idbSet(STORE, `applied:${name}`, { content })
 
-export async function preserveLocalConflict(name, content, { sourceKey } = {}) {
+export async function preserveLocalConflict(name, content) {
   const suffix = `${fingerprint(content) >>> 0}-${content.length}`
   const conflictPath = `sync-conflicts/${name}.${suffix}.md`
   const existing = await idbGet(STORE, key(conflictPath))
@@ -20,13 +20,9 @@ export async function preserveLocalConflict(name, content, { sourceKey } = {}) {
   if (!existing) {
     const saved = await idbCompareAndSet(STORE, [[key(conflictPath), undefined]], [
       [key(conflictPath), { content, mtime: Date.now() }],
-      ...(sourceKey ? [[`docs-owner:${conflictPath}`, sourceKey]] : []),
     ])
-    if (!saved) return preserveLocalConflict(name, content, { sourceKey })
+    if (!saved) return preserveLocalConflict(name, content)
     console.warn(`[folder-sync] preserved differing content in ${conflictPath}`)
-  } else if (sourceKey) {
-    const saved = await idbCompareAndSet(STORE, [[key(conflictPath), existing]], [[`docs-owner:${conflictPath}`, sourceKey]])
-    if (!saved) return preserveLocalConflict(name, content, { sourceKey })
   }
   return conflictPath
 }
@@ -40,13 +36,12 @@ export async function readLocalSnapshot(name) {
   return { file, sidecar, content: contentOf(file), rawSidecar: contentOf(sidecar) }
 }
 
-export async function commitLocalSnapshot(name, snapshot, content, sidecar, { sourceKey } = {}) {
+export async function commitLocalSnapshot(name, snapshot, content, sidecar) {
   const now = Date.now()
   const writes = [[key(name), content == null
     ? { deleted: true, mtime: now }
     : { content, mtime: now }]]
   const expected = [[key(name), snapshot.file]]
-  if (sourceKey) writes.push([`docs-owner:${name}`, sourceKey])
   if (RECORD_CODECS[name]) {
     expected.push([key(sidecarPath(name)), snapshot.sidecar])
     writes.push([key(sidecarPath(name)), { content: sidecar, mtime: now }])
@@ -56,15 +51,15 @@ export async function commitLocalSnapshot(name, snapshot, content, sidecar, { so
 
 // Import/save into the durable replica with an optimistic retry. Only the delta
 // of an explicit user operation produces tombstones; startup imports never do.
-export async function saveLocalReplica(name, content, { previousContent, importing = false, now = Date.now(), sourceKey } = {}) {
+export async function saveLocalReplica(name, content, { previousContent, importing = false, now = Date.now() } = {}) {
   const codec = RECORD_CODECS[name]
   for (let attempt = 0; attempt < 5; attempt++) {
     const snapshot = await readLocalSnapshot(name)
     if (!codec) {
       if (importing && snapshot.content != null && content !== snapshot.content) {
-        await preserveLocalConflict(name, snapshot.content, { sourceKey })
+        await preserveLocalConflict(name, snapshot.content)
       }
-      if (await commitLocalSnapshot(name, snapshot, content, undefined, { sourceKey })) return content
+      if (await commitLocalSnapshot(name, snapshot, content)) return content
       continue
     }
     const meta = parseSidecar(snapshot.rawSidecar, { strict: true })
@@ -95,7 +90,7 @@ export async function saveLocalReplica(name, content, { previousContent, importi
         local: {
           readContent: async () => content,
           readSidecar: async () => serializeSidecar(meta, now),
-          commitSnapshot: ({ content: merged, sidecar }) => commitLocalSnapshot(name, snapshot, merged, sidecar, { sourceKey }),
+          commitSnapshot: ({ content: merged, sidecar }) => commitLocalSnapshot(name, snapshot, merged, sidecar),
         },
         remote: {
           readContent: async () => snapshot.content,
@@ -111,7 +106,7 @@ export async function saveLocalReplica(name, content, { previousContent, importi
     if (importing && content != null) {
       const incoming = codec.parse(content).records
       const retained = codec.parse(result.content).records
-      if (Object.keys(incoming).some(id => !(id in retained))) await preserveLocalConflict(name, content, { sourceKey })
+      if (Object.keys(incoming).some(id => !(id in retained))) await preserveLocalConflict(name, content)
     }
     return result.content
   }

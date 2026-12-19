@@ -155,9 +155,9 @@ async function captureDocsSession(providerConfig) {
 
 // ---- HTTP (isomorphic) ----
 
-async function listRemote(providerConfig) {
+async function listRemote(providerConfig, prefix = '') {
   const token = await ensureToken(providerConfig)
-  return listFolderRecursive(token, '')
+  return listFolderRecursive(token, prefix)
 }
 
 // Recursively enumerate every file under the app folder, returning paths
@@ -181,6 +181,7 @@ export async function listFolderRecursive(token, prefix) {
   while (nextUrl) {
     const res = await fetch(nextUrl, {
       headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
     })
     // A 404 on the very first request means the folder doesn't exist yet.
     if (res.status === 404 && nextUrl === firstUrl) return []

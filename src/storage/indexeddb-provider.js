@@ -14,6 +14,7 @@
  * registries and the storage picker keep working unchanged.
  */
 import { get, set, del, keys, clear, createStore } from 'idb-keyval'
+import { docsManifest, isDocsSensitivePath, queueDocsRecords, readDocsFile } from '../../packages/folder-sync/src/docsCache.js'
 
 import { parseTodos } from './fsa.js'
 import { PLAN_FILE, COMPLETED_FILE } from '../config/branding.js'
@@ -47,6 +48,10 @@ async function allPaths() {
 }
 
 export class IndexedDbProvider {
+  setDocsSource(sourceKey) { this.docsSourceKey = sourceKey }
+
+  queueDocsRecords(records) { return queueDocsRecords(this.docsSourceKey, records) }
+
   folderName() { return 'Browser Storage' }
 
   async pick() { return true } // no-op
@@ -65,22 +70,26 @@ export class IndexedDbProvider {
 
   async read(path, { signal } = {}) {
     if (signal?.aborted) throw signal.reason
-    const content = (await get(path, filesStore)) ?? ''
+    const content = isDocsSensitivePath(path)
+      ? (this.docsSourceKey ? await readDocsFile(this.docsSourceKey, path) : null)
+      : await get(path, filesStore)
     if (signal?.aborted) throw signal.reason
-    return content
+    return content ?? ''
   }
 
   async write(path, content) {
+    if (isDocsSensitivePath(path)) throw new Error('Write Docs through the OneDrive review queue')
     await set(path, content, filesStore)
   }
 
   async remove(path) {
+    if (isDocsSensitivePath(path)) throw new Error('Docs cannot be deleted through browser storage')
     await del(path, filesStore)
   }
 
   async getFiles() {
     // Build a tree from flat keys so the FileTree UI works
-    const paths = (await allPaths()).sort()
+    const paths = (await this.listAllPaths()).sort()
     return buildTree(paths)
   }
 
@@ -115,13 +124,16 @@ export class IndexedDbProvider {
 
   /** Flat list of all stored paths (for migration). */
   async listAllPaths() {
-    return await allPaths()
+    return (await allPaths()).filter(name => !isDocsSensitivePath(name))
   }
 
   /** File names directly inside `dir`, or null when nothing is stored under it. */
   async listDir(dir) {
     const prefix = `${dir}/`
-    const names = (await allPaths())
+    const paths = isDocsSensitivePath(prefix)
+      ? Object.keys((this.docsSourceKey && await docsManifest(this.docsSourceKey))?.files || {})
+      : await allPaths()
+    const names = paths
       .filter((p) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
       .map((p) => p.slice(prefix.length))
     return names.length ? names : null

@@ -263,7 +263,7 @@ export const docsComments = {
       }
     }
     needReads(io)
-    return { result, writes: io.changes().map(write => ({ ...write, purpose: 'Import legacy Docs review record' })) }
+    return result
   },
 }
 
@@ -328,7 +328,7 @@ export const docsRead = {
       })),
       guidance: status.primary ? READ_GUIDANCE : 'This task has no Docs document yet. Create one with docs_publish (draft = the full catch-up, plus linked supporting drafts).',
     }
-    return { result, writes: io.changes().map(write => ({ ...write, purpose: 'Import legacy Docs review record' })) }
+    return result
   },
 }
 
@@ -432,9 +432,8 @@ function findOperation(io, index, taskId, operationId) {
 /** Claim submitted reviews the agent is answering (the Docs app shows "Working"). */
 async function acknowledgePending(io, index, primaryId) {
   for (const id of reviewSet(index, primaryId, 3)) {
-    const reviewText = io.text(reviewPath(id))
     const responseText = io.text(responsePath(id))
-    if (reviewText == null || responseText == null) continue
+    if (responseText == null) continue
     const review = await readReview(ROOT, id, io)
     const seed = validateResponseText(responseText)
     const response = await readResponse(ROOT, id, io)

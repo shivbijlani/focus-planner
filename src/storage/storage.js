@@ -180,7 +180,11 @@ function mapEngineStatus(s) {
   return { aggregate, folders: { [LOCAL_FOLDER_ID]: { targets } } }
 }
 
-export function setActiveProvider(p, sourceKey = null) { _provider = p; _providerSourceKey = sourceKey }
+export function setActiveProvider(p, sourceKey = null) {
+  _provider = p
+  _providerSourceKey = sourceKey
+  p?.setDocsSource?.(sourceKey)
+}
 export function getActiveProvider() { return _provider }
 export function hasProvider() { return _provider !== null }
 
