@@ -56,15 +56,15 @@ export async function commitLocalSnapshot(name, snapshot, content, sidecar, { so
 
 // Import/save into the durable replica with an optimistic retry. Only the delta
 // of an explicit user operation produces tombstones; startup imports never do.
-export async function saveLocalReplica(name, content, { previousContent, importing = false, now = Date.now() } = {}) {
+export async function saveLocalReplica(name, content, { previousContent, importing = false, now = Date.now(), sourceKey } = {}) {
   const codec = RECORD_CODECS[name]
   for (let attempt = 0; attempt < 5; attempt++) {
     const snapshot = await readLocalSnapshot(name)
     if (!codec) {
       if (importing && snapshot.content != null && content !== snapshot.content) {
-        await preserveLocalConflict(name, snapshot.content)
+        await preserveLocalConflict(name, snapshot.content, { sourceKey })
       }
-      if (await commitLocalSnapshot(name, snapshot, content)) return content
+      if (await commitLocalSnapshot(name, snapshot, content, undefined, { sourceKey })) return content
       continue
     }
     const meta = parseSidecar(snapshot.rawSidecar, { strict: true })
@@ -95,7 +95,7 @@ export async function saveLocalReplica(name, content, { previousContent, importi
         local: {
           readContent: async () => content,
           readSidecar: async () => serializeSidecar(meta, now),
-          commitSnapshot: ({ content: merged, sidecar }) => commitLocalSnapshot(name, snapshot, merged, sidecar),
+          commitSnapshot: ({ content: merged, sidecar }) => commitLocalSnapshot(name, snapshot, merged, sidecar, { sourceKey }),
         },
         remote: {
           readContent: async () => snapshot.content,
@@ -111,7 +111,7 @@ export async function saveLocalReplica(name, content, { previousContent, importi
     if (importing && content != null) {
       const incoming = codec.parse(content).records
       const retained = codec.parse(result.content).records
-      if (Object.keys(incoming).some(id => !(id in retained))) await preserveLocalConflict(name, content)
+      if (Object.keys(incoming).some(id => !(id in retained))) await preserveLocalConflict(name, content, { sourceKey })
     }
     return result.content
   }

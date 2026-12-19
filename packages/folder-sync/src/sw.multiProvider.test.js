@@ -6,36 +6,40 @@ import { enqueue } from './queue.js'
 import { createSyncEngine } from './engine.js'
 import { readLocalSnapshot, saveLocalReplica } from './localReplica.js'
 import { mdTableCodec } from './codecs/mdTable.js'
-import { mergeReviewRecords, reviewRecords } from '../../docs-core/src/reviewRecords.js'
+import { mergeReviewRecords, reviewRecords, recordDigest } from '../../docs-core/src/reviewRecords.js'
 
 const clouds = vi.hoisted(() => new Map())
 const makeProvider = vi.hoisted(() => id => ({
   id,
-  async listRemote() {
-    return [...clouds.get(id).files].map(([name]) => ({ name, mtime: 1 }))
+  async captureDocsSession(provider) {
+    const cloud = clouds.get(id)
+    return { identity: cloud.account || 'account-a', provider: { ...provider, pinnedCloud: cloud } }
+  },
+  async listRemote(provider) {
+    return [...(provider.pinnedCloud || clouds.get(id)).files].map(([name]) => ({ name, mtime: 1 }))
   },
   async readRemote(_provider, name) {
-    const cloud = clouds.get(id)
+    const cloud = _provider.pinnedCloud || clouds.get(id)
     if (cloud.onRead) await cloud.onRead(name)
     if (cloud.error) throw cloud.error
     return cloud.files.get(name) ?? null
   },
   async writeRemote(_provider, name, content) {
-    const cloud = clouds.get(id)
+    const cloud = _provider.pinnedCloud || clouds.get(id)
     if (cloud.onWrite) await cloud.onWrite(name)
     cloud.writes.push(name)
     cloud.files.set(name, content)
     return { mtime: Date.now() }
   },
   async createOnly(_provider, name, content) {
-    const cloud = clouds.get(id)
+    const cloud = _provider.pinnedCloud || clouds.get(id)
     if (cloud.files.has(name)) return { conflict: true }
     cloud.writes.push(name)
     cloud.files.set(name, content)
     return { mtime: Date.now() }
   },
   async deleteRemote(_provider, name) {
-    const cloud = clouds.get(id)
+    const cloud = _provider.pinnedCloud || clouds.get(id)
     if (cloud.onDelete) await cloud.onDelete(name)
     cloud.files.delete(name)
   },
@@ -64,20 +68,20 @@ async function loadWorker() {
   await import(`./sw.js`)
 }
 
-async function cycle(order = ['onedrive', 'google-drive']) {
+async function cycle(order = ['onedrive', 'google-drive'], sourceKey = 's1') {
   let work
   events.get('message')({
-    data: { type: 'sync', providers: order.map(id => ({ id })), reason: 'test' },
+    data: { type: 'sync', providers: order.map(id => ({ id })), reason: 'test', sourceKey },
     waitUntil: promise => { work = promise },
   })
   await work
 }
 
-async function barrier(mode, paths = [], { sourceKey, legacySeeds } = {}) {
+async function barrier(mode, paths = [], { sourceKey = 's1', legacySeeds, localDocs } = {}) {
   let work
   let reply
   events.get('message')({
-    data: { type: 'docs-barrier', provider: { id: 'onedrive' }, mode, paths, sourceKey, legacySeeds },
+    data: { type: 'docs-barrier', provider: { id: 'onedrive' }, mode, paths, sourceKey, legacySeeds, localDocs },
     ports: [{ postMessage: result => { reply = result } }],
     waitUntil: promise => { work = promise },
   })
@@ -89,12 +93,18 @@ function device(initial = {}) {
   const files = new Map(Object.entries(initial))
   return {
     files,
+    sourceKey: () => 's1',
     init: async () => true,
     readFile: async name => files.get(name) ?? '',
     writeFile: async (name, content) => { files.set(name, content) },
     deleteFile: async name => { files.delete(name) },
     listFiles: async () => [...files.keys()],
   }
+}
+
+async function bindForTest(sourceKey = 's1', names = []) {
+  await idbSet('meta', `docs-binding:${sourceKey}`, await recordDigest('account-a'))
+  for (const name of names) await idbSet('meta', `docs-owner:${name}`, sourceKey)
 }
 
 beforeEach(async () => {
@@ -148,6 +158,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
 
   it('preserves both stale local and remote Docs comments in immutable records', async () => {
     const name = 'docs/d-abcdef/review.json'
+    await bindForTest('s1', [name])
     const cloud = clouds.get('onedrive')
     const makeReview = id => JSON.stringify({
       version: 1, readRev: 1,
@@ -178,17 +189,62 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
       comments: { c_a: { rev: 1, anchor: { block: 'b1', quote: 'Private' }, intent: 'note', body: 'Account A only', createdAt: '2026-12-19T00:00:00.000Z', reviewId: 'rv_a', status: 'open', clock: 1 } },
     })
     clouds.get('onedrive').files.set(name, review)
-    expect(await barrier('pull', [], { sourceKey: 's1', legacySeeds: { [name]: review } })).toMatchObject({ ok: true })
-    clouds.set('onedrive', { files: new Map(), writes: [], error: null, onRead: null })
+    expect(await barrier('pull')).toMatchObject({ ok: true })
+    await saveLocalReplica(name, review, { sourceKey: 's1' })
+    clouds.set('onedrive', { account: 'account-b', files: new Map(), writes: [], error: null, onRead: null })
     const result = await barrier('pull', [], { sourceKey: 's1', legacySeeds: { [name]: review } })
     expect([...clouds.get('onedrive').files.keys()]).toEqual([])
     expect(result.ok).toBe(false)
   })
 
+  it('refuses an unknown-provenance cache without importing or overwriting it', async () => {
+    const name = 'docs/index.json'
+    const old = 'unverified local cache'
+    await saveLocalReplica(name, old)
+    clouds.get('onedrive').files.set(name, 'different remote cache')
+    const result = await barrier('pull', [], { localDocs: [name] })
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/unknown account ownership/) })
+    expect((await readLocalSnapshot(name)).content).toBe(old)
+    expect(clouds.get('onedrive').writes).toEqual([])
+    expect(await idbGet('meta', 'docs-binding:s1')).toBeUndefined()
+  })
+
+  it('does not import cached A reviews through background sync after switching to B', async () => {
+    const name = 'docs/d-abcdef/review.json'
+    const review = JSON.stringify({
+      version: 1, readRev: 1,
+      reviews: { rv_a: { submittedAt: '2026-12-19T00:00:00.000Z', rev: 1 } },
+      comments: { c_a: { rev: 1, anchor: { block: 'b1', quote: 'Private' }, intent: 'note', body: 'Account A only', createdAt: '2026-12-19T00:00:00.000Z', reviewId: 'rv_a', status: 'open', clock: 1 } },
+    })
+    expect(await barrier('pull')).toMatchObject({ ok: true })
+    await saveLocalReplica(name, review, { sourceKey: 's1' })
+    await enqueue(name)
+    const b = { account: 'account-b', files: new Map([['note.md', 'B note']]), writes: [], error: null }
+    clouds.set('onedrive', b)
+    await cycle(['onedrive'])
+    expect([...b.files.keys()]).toEqual(['note.md'])
+    expect((await readLocalSnapshot(name)).content).toBe(review)
+    expect((await readLocalSnapshot('note.md')).content).toBe('B note')
+    expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'error' })
+  })
+
+  it('pins a Docs operation to A and fails its acknowledgment if the account changes mid-pull', async () => {
+    const name = 'docs/d-abcdef/review.json'
+    const a = clouds.get('onedrive')
+    a.files.set(name, JSON.stringify({ version: 1, readRev: 1, comments: {}, reviews: {} }))
+    const b = { account: 'account-b', files: new Map(), writes: [], error: null }
+    a.onRead = async () => { clouds.set('onedrive', b) }
+    const result = await barrier('pull')
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/account changed/) })
+    expect([...b.files.keys()]).toEqual([])
+    expect(a.writes.some(path => path.includes('/review-record-'))).toBe(true)
+  })
+
   it('acknowledges a Docs pull only after the remote content reaches the mirror', async () => {
     const cloud = clouds.get('onedrive')
     cloud.files.set('docs/index.json', 'new index')
-    await saveLocalReplica('docs/index.json', 'old index')
+    await bindForTest('s1', ['docs/index.json'])
+    await saveLocalReplica('docs/index.json', 'old index', { sourceKey: 's1' })
     const result = await barrier('pull')
     expect(result).toMatchObject({ ok: true, changed: ['docs/index.json'] })
     expect((await readLocalSnapshot('docs/index.json')).content).toBe('new index')
@@ -208,6 +264,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
       } }],
     } })
     const local = device({ 'docs/index.json': 'old index' })
+    await bindForTest('s1', ['docs/index.json'])
     const engine = createSyncEngine({ localAdapter: local, providers: [{ id: 'onedrive' }], deferLocalInit: true, redirectUri: '' })
     await engine.initLocal()
     clouds.get('onedrive').files.set('docs/index.json', 'new index')
@@ -236,6 +293,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     } })
     const a = device({ 'docs/index.json': 'same old index' })
     const b = device({ 'docs/index.json': 'same old index' })
+    await bindForTest('source-a', ['docs/index.json'])
     let active = a
     const adapter = {
       ...a,
@@ -301,7 +359,8 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     const review = JSON.stringify({ version: 1, readRev: 1, comments: {}, reviews: {} })
     const [record] = await reviewRecords(review)
     const name = `docs/d-abcdef/${record.name}`
-    await saveLocalReplica(name, record.content)
+    await bindForTest('s1')
+    await saveLocalReplica(name, record.content, { sourceKey: 's1' })
     expect(await barrier('push', [name])).toMatchObject({ ok: true })
     expect(clouds.get('onedrive').files.get(name)).toBe(record.content)
     await saveLocalReplica(name, 'invalid')

@@ -3,7 +3,7 @@
 
 import { enqueue, peekAll, dequeue, has as isQueued } from './queue.js'
 import { getTokens } from './auth/tokenStore.js'
-import { idbGet, idbSet, idbKeys, idbDel } from './idb.js'
+import { idbGet, idbSet, idbKeys, idbDel, idbCompareAndSet } from './idb.js'
 import { reconcileRecordsFile, isSidecarPath } from './records.js'
 import { filesToDeleteLocally, planPlainPush, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
 import { oneDriveProvider } from './providers/oneDrive.js'
@@ -13,6 +13,7 @@ import { RECORD_CODECS } from './recordCodecs.js'
 import { readLocalSnapshot, commitLocalSnapshot, preserveLocalConflict } from './localReplica.js'
 import { reviewRecords } from '../../docs-core/src/reviewRecords.js'
 import { recordDigest } from '../../docs-core/src/reviewRecords.js'
+import { docsBindingKey, docsOwnerKey, isDocsSensitivePath } from './docsOwnership.js'
 
 const CHANNEL = 'folder-sync'
 const META_STORE = 'meta'
@@ -27,6 +28,7 @@ const PROVIDER_FACTORIES = {
 }
 
 let currentProviders = []
+let currentSourceKey = null
 let resetPaused = false
 
 self.addEventListener('install', () => self.skipWaiting())
@@ -75,6 +77,7 @@ self.addEventListener('message', (evt) => {
   }
   if (msg.type === 'sync') {
     if (resetPaused) return
+    currentSourceKey = msg.sourceKey || null
     currentProviders = (msg.providers || []).map(p => {
       const factory = PROVIDER_FACTORIES[p.id]
       return factory ? factory({ clientId: p.clientId }) : null
@@ -92,27 +95,66 @@ self.addEventListener('periodicsync', (evt) => {
 })
 
 let inFlight = null
-async function runDocsBarrier({ provider: config, mode, paths = [], sourceKey, legacySeeds }) {
+
+async function boundDocsSession(provider, sourceKey, { allowBind = false, localDocs = [], legacySeeds = {} } = {}) {
+  const key = docsBindingKey(sourceKey)
+  if (provider.id !== 'onedrive' || !provider.captureDocsSession) throw new Error('This provider cannot safely sync Docs')
+  const session = await provider.captureDocsSession(provider)
+  const accountKey = await recordDigest(session.identity)
+  let bound = await idbGet(META_STORE, key)
+  if (!bound && allowBind) {
+    const mirrored = (await idbKeys(META_STORE)).filter(k => typeof k === 'string' && k.startsWith('local:') && isDocsSensitivePath(k.slice(6)))
+    for (const name of mirrored.map(k => k.slice(6))) {
+      if ((await readLocalSnapshot(name)).content != null) throw new Error('Docs cache has unknown account ownership; preserve it before reconnecting')
+    }
+    if (localDocs.some(isDocsSensitivePath) || Object.keys(legacySeeds).length) {
+      throw new Error('Docs cache has unknown account ownership; preserve it before reconnecting')
+    }
+    if (await idbCompareAndSet(META_STORE, [[key, undefined]], [[key, accountKey]])) bound = accountKey
+    else bound = await idbGet(META_STORE, key)
+  }
+  if (!bound) throw new Error('Docs account has not been verified for this storage source')
+  if (bound !== accountKey) throw new Error('Docs storage is bound to a different OneDrive account; cached data was not synced')
+  return { ...session, accountKey }
+}
+
+async function assertDocsOwner(name, sourceKey) {
+  const owner = await idbGet(META_STORE, docsOwnerKey(name))
+  const content = (await readLocalSnapshot(name)).content
+  if (content != null && owner !== sourceKey) {
+    throw new Error(`Docs cache has unknown or different storage ownership: ${name}`)
+  }
+}
+
+async function runDocsBarrier({ provider: config, mode, paths = [], sourceKey, legacySeeds = {}, localDocs = [] }) {
   if (resetPaused) throw new Error('Backup is paused')
   if (!self.navigator.onLine) throw new Error('Offline')
   const factory = config && PROVIDER_FACTORIES[config.id]
   if (!factory || !['pull', 'push'].includes(mode)) throw new Error('Invalid Docs sync request')
-  const provider = factory({ clientId: config.clientId })
-  if (!await getTokens(provider.id)) throw new Error('reconnect-required')
+  const configured = factory({ clientId: config.clientId })
+  if (!await getTokens(configured.id)) throw new Error('reconnect-required')
   while (inFlight) await inFlight.catch(() => {})
   if (resetPaused) throw new Error('Backup is paused')
   const run = (async () => {
+    const session = await boundDocsSession(configured, sourceKey, { allowBind: mode === 'pull', localDocs, legacySeeds })
+    const provider = session.provider
+    const verifyAccount = async () => {
+      const current = await configured.captureDocsSession(configured)
+      if (await recordDigest(current.identity) !== session.accountKey) throw new Error('OneDrive account changed during Docs sync')
+    }
     if (mode === 'push') {
       if (!Array.isArray(paths) || !paths.length || paths.some(name => !REVIEW_RECORD.test(name))) {
         throw new Error('Docs push requires immutable record paths')
       }
       for (const name of new Set(paths)) {
+        await assertDocsOwner(name, sourceKey)
         const content = await readLocal(name)
         if (content == null) throw new Error(`Missing local Docs record: ${name}`)
         await verifyRecord(name, content)
         await createReviewRecord(provider, name, content)
       }
-      return { changed: [], conflicts: [] }
+      await verifyAccount()
+      return { changed: [], conflicts: [], accountKey: session.accountKey }
     }
     const listing = await provider.listRemote(provider)
     const changed = []
@@ -121,6 +163,8 @@ async function runDocsBarrier({ provider: config, mode, paths = [], sourceKey, l
     const legacyNames = new Set(listing.filter(item => LEGACY_REVIEW.test(item.name)).map(item => item.name))
     for (const name of Object.keys(legacySeeds || {})) {
       if (!LEGACY_REVIEW.test(name) || typeof legacySeeds[name] !== 'string') throw new Error('Invalid local Docs review seed')
+      await assertDocsOwner(name, sourceKey)
+      if (await idbGet(META_STORE, docsOwnerKey(name)) !== sourceKey) throw new Error(`Docs cache has unknown or different storage ownership: ${name}`)
       legacyNames.add(name)
     }
     for (const name of legacyNames) {
@@ -134,6 +178,7 @@ async function runDocsBarrier({ provider: config, mode, paths = [], sourceKey, l
       if (content == null) throw new Error(`Docs file disappeared during sync: ${item.name}`)
       if (REVIEW_RECORD.test(item.name)) await verifyRecord(item.name, content)
       const snapshot = await readLocalSnapshot(item.name)
+      await assertDocsOwner(item.name, sourceKey)
       if (snapshot.content === content) {
         if (sourceKey && !await commitLocalSnapshot(item.name, snapshot, content, undefined, { sourceKey })) {
           throw new Error(`Docs file changed locally during sync: ${item.name}`)
@@ -158,7 +203,8 @@ async function runDocsBarrier({ provider: config, mode, paths = [], sourceKey, l
       await setRemoteMtime(provider.id, item.name, item.mtime)
       changed.push(item.name)
     }
-    return { changed: [...new Set(changed)], conflicts }
+    await verifyAccount()
+    return { changed: [...new Set(changed)], conflicts, accountKey: session.accountKey }
   })()
   inFlight = run
   try { return await run } finally { if (inFlight === run) inFlight = null }
@@ -172,6 +218,7 @@ async function verifyRecord(name, content) {
 async function runSync(reason) {
   if (resetPaused) return
   if (inFlight) return inFlight
+  const sourceKey = currentSourceKey
   followUpScheduled = false
   inFlight = (async () => {
     await broadcast({ state: 'syncing', error: null })
@@ -206,7 +253,7 @@ async function runSync(reason) {
       const contexts = new Map()
       for (const p of currentProviders) {
         try {
-          contexts.set(p.id, await pushProvider(p))
+          contexts.set(p.id, await pushProvider(p, sourceKey))
         } catch (e) { fail(p, e) }
       }
       for (const p of currentProviders) {
@@ -214,8 +261,8 @@ async function runSync(reason) {
         if (!ctx) continue
         try {
           await pullProvider(p, ctx, reconcileDeletes)
-          providerStatuses[p.id] = ctx.blockedDocs.length
-            ? { connected: true, state: 'error', error: `Docs files need safe reconciliation before backup: ${ctx.blockedDocs.join(', ')}` }
+          providerStatuses[p.id] = ctx.blockedDocs.length || (ctx.docsError && ctx.docsPresent)
+            ? { connected: true, state: 'error', error: `Docs files need safe reconciliation before backup: ${ctx.docsError || ctx.blockedDocs.join(', ')}` }
             : ctx.complete
             ? { connected: true, state: 'synced', error: null }
             : { connected: true, state: 'syncing', error: null }
@@ -256,7 +303,7 @@ function scheduleFollowUp() {
   setTimeout(() => runSync('follow-up').catch(error => console.error('[folder-sync sw] follow-up failed:', error)), 1000)
 }
 
-async function pushProvider(provider) {
+async function pushProvider(provider, sourceKey) {
   const tok = await getTokens(provider.id)
   if (!tok) throw new Error('reconnect-required')
 
@@ -264,7 +311,12 @@ async function pushProvider(provider) {
   // push step avoid clobbering pre-existing remote data on the FIRST sync after
   // a provider is connected (the data-loss-on-connect bug): queued local
   // deletes/overwrites must never destroy files we've never seen on this remote.
-  const remoteList = await provider.listRemote(provider)
+  let docsSession = null
+  let docsError = null
+  try { docsSession = await boundDocsSession(provider, sourceKey) } catch (error) { docsError = error.message || String(error) }
+  const listing = await provider.listRemote(provider)
+  const docsListing = docsSession ? await docsSession.provider.listRemote(docsSession.provider) : []
+  const remoteList = [...listing.filter(item => !isDocsSensitivePath(item.name)), ...docsListing.filter(item => isDocsSensitivePath(item.name))]
   const remoteNames = new Set(remoteList.map(i => i.name))
 
   // 1) Push this provider's pending list (see fanOutQueue). Progress is saved
@@ -298,31 +350,44 @@ async function pushProvider(provider) {
       await done()
       continue
     }
+    if (isDocsSensitivePath(name)) {
+      if (!docsSession || name.startsWith('sync-conflicts/docs/')) {
+        blockedDocs.push(name)
+        await done()
+        continue
+      }
+      try { await assertDocsOwner(name, sourceKey) } catch {
+        blockedDocs.push(name)
+        await done()
+        continue
+      }
+    }
     if (LEGACY_REVIEW.test(name)) {
-      if (!provider.createOnly) { blockedDocs.push(name); await done(); continue }
-      await importLegacyReview(provider, name)
+      if (!docsSession?.provider.createOnly) { blockedDocs.push(name); await done(); continue }
+      await importLegacyReview(docsSession.provider, name, { sourceKey })
       await done()
       continue
     }
     if (REVIEW_RECORD.test(name)) {
-      if (!provider.createOnly) { blockedDocs.push(name); await done(); continue }
+      if (!docsSession?.provider.createOnly) { blockedDocs.push(name); await done(); continue }
       const content = await readLocal(name)
-      if (content != null) await createReviewRecord(provider, name, content)
+      if (content != null) await createReviewRecord(docsSession.provider, name, content)
       await done()
       continue
     }
     if (PUBLISHED_DOC.test(name)) {
       const local = await readLocal(name)
-      const remote = remoteNames.has(name) ? await provider.readRemote(provider, name) : null
+      const remote = remoteNames.has(name) ? await docsSession.provider.readRemote(docsSession.provider, name) : null
       if (local === remote) { await done(); continue }
-      if (remote === null && local !== null && provider.createOnly) {
-        const result = await provider.createOnly(provider, name, local)
+      if (remote === null && local !== null && docsSession.provider.createOnly) {
+        const result = await docsSession.provider.createOnly(docsSession.provider, name, local)
         if (!result.conflict) {
           if (Number.isFinite(result.mtime)) await setRemoteMtime(provider.id, name, result.mtime)
           remoteNames.add(name)
           await done()
           continue
         }
+        if (isDocsSensitivePath(name)) { blockedDocs.push(name); await done(); continue }
       }
       blockedDocs.push(name)
       await done()
@@ -352,11 +417,11 @@ async function pushProvider(provider) {
     // cloud copy intact; the pull step below downloads it (cloud wins).
     await done()
   }
-  return { remoteList, remoteNames, complete, blockedDocs }
+  return { remoteList, remoteNames, complete, blockedDocs, docsSession, docsError, docsPresent: listing.some(item => isDocsSensitivePath(item.name)), sourceKey }
 }
 
 async function pullProvider(provider, context, reconcileDeletes = false) {
-  const { remoteList, remoteNames } = context
+  const { remoteList, remoteNames, docsSession, sourceKey } = context
   const pendingPush = new Set(await getPending(provider.id))
   const startedAt = Date.now()
   let pulled = 0
@@ -375,16 +440,26 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
   // get pulled here so the cloud copy is preserved locally.
   for (const item of remoteList) {
     if (isSidecarPath(item.name)) continue
+    if (isDocsSensitivePath(item.name)) {
+      if (!docsSession || item.name.startsWith('sync-conflicts/docs/')) {
+        if (!context.blockedDocs.includes(item.name)) context.blockedDocs.push(item.name)
+        continue
+      }
+      try { await assertDocsOwner(item.name, sourceKey) } catch {
+        context.blockedDocs.push(item.name)
+        continue
+      }
+    }
     // The listing predates this cycle's pushes. Do not fetch a file just
     // deleted remotely, or overwrite an edit/delete waiting for the next budget.
     if (!remoteNames.has(item.name) || pendingPush.has(item.name) || await isQueued(item.name)) continue
     if (LEGACY_REVIEW.test(item.name)) {
       if (outOfTime()) return
-      if (!provider.createOnly) {
+      if (!docsSession?.provider.createOnly) {
         if (!context.blockedDocs.includes(item.name)) context.blockedDocs.push(item.name)
         continue
       }
-      await importLegacyReview(provider, item.name)
+      await importLegacyReview(docsSession.provider, item.name, { sourceKey })
       continue
     }
     const codec = RECORD_CODECS[item.name]
@@ -404,15 +479,20 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
     const localPresent = snapshot.content != null
     if (!shouldPullRemote({ lastSeen, remoteMtime: item.mtime, localPresent })) continue
     if (outOfTime()) return
-    const remoteContent = await provider.readRemote(provider, item.name)
+    if (isDocsSensitivePath(item.name) && !PUBLISHED_DOC.test(item.name) && !REVIEW_RECORD.test(item.name)) {
+      context.blockedDocs.push(item.name)
+      continue
+    }
+    const remoteProvider = isDocsSensitivePath(item.name) ? docsSession.provider : provider
+    const remoteContent = await remoteProvider.readRemote(remoteProvider, item.name)
     if (remoteContent != null) {
       if (REVIEW_RECORD.test(item.name)) await verifyRecord(item.name, remoteContent)
       if (snapshot.content != null && snapshot.content !== remoteContent) {
-        const conflictPath = await preserveLocalConflict(item.name, snapshot.content)
+        const conflictPath = await preserveLocalConflict(item.name, snapshot.content, { sourceKey: isDocsSensitivePath(item.name) ? sourceKey : undefined })
         await enqueueRemoteChange(conflictPath)
         await notifyLocalChange(conflictPath)
       }
-      if (!await commitLocalSnapshot(item.name, snapshot, remoteContent)) {
+      if (!await commitLocalSnapshot(item.name, snapshot, remoteContent, undefined, { sourceKey: isDocsSensitivePath(item.name) ? sourceKey : undefined })) {
         // A save happened after the download began. Keep it pending and retry;
         // do not clobber the new local value with this older remote snapshot.
         await enqueueRemoteChange(item.name)
@@ -445,14 +525,14 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
       remoteNames,
       pending,
       isSidecar: isSidecarPath,
-      isRecordFile: (name) => !!RECORD_CODECS[name] || LEGACY_REVIEW.test(name) || REVIEW_RECORD.test(name),
+      isRecordFile: (name) => !!RECORD_CODECS[name] || isDocsSensitivePath(name),
     })
     // Mass-deletion circuit breaker: if EVERY sync-managed plain file we track
     // is suddenly absent from the remote, that's almost certainly a wiped or
     // partial remote listing — not the user deleting everything. Skip deletion
     // and let the push step re-upload. Worst case is a harmless ghost file.
     const deletableCount = [...candidates].filter(
-      (name) => !isSidecarPath(name) && !RECORD_CODECS[name] && !LEGACY_REVIEW.test(name) && !REVIEW_RECORD.test(name) && !pending.has(name),
+      (name) => !isSidecarPath(name) && !RECORD_CODECS[name] && !isDocsSensitivePath(name) && !pending.has(name),
     ).length
     if (!isMassDeletion({ deletableCount, toDeleteCount: toDelete.length })) {
       for (const name of toDelete) {
@@ -489,6 +569,7 @@ async function importLegacyReview(provider, name, { notify = true, sourceKey, lo
   }
   for (const [filename, content] of records) {
     const path = directory + filename
+    if (sourceKey) await assertDocsOwner(path, sourceKey)
     await createReviewRecord(provider, path, content)
     for (let attempt = 0; attempt < 5; attempt++) {
       const snapshot = await readLocalSnapshot(path)

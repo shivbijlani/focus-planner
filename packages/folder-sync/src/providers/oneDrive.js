@@ -8,7 +8,7 @@
 //    that work in both main and SW contexts.
 
 import { generateCodeVerifier, generateCodeChallenge, generateState } from '../auth/pkce.js'
-import { getTokens, setTokens, clearTokens, isExpired } from '../auth/tokenStore.js'
+import { getTokens, setTokens, replaceTokensIfUnchanged, isExpired } from '../auth/tokenStore.js'
 import { fetchWithTimeout as fetch } from '../fetchWithTimeout.js'
 
 const PROVIDER_ID = 'onedrive'
@@ -37,6 +37,7 @@ export function oneDriveProvider({ clientId }) {
     readRemote,
     writeRemote,
     createOnly,
+    captureDocsSession,
     deleteRemote,
     refresh: (refreshToken) => refresh(clientId, refreshToken),
   }
@@ -100,6 +101,8 @@ async function completeAuth(clientId, params, redirectUri) {
 // ---- Token refresh (isomorphic) ----
 
 async function refresh(clientId, refreshToken) {
+  const expected = await getTokens(PROVIDER_ID)
+  if (!expected || expected.refreshToken !== refreshToken) throw new Error('OneDrive account changed while refreshing')
   const body = new URLSearchParams({
     client_id: clientId,
     grant_type: 'refresh_token',
@@ -111,21 +114,21 @@ async function refresh(clientId, refreshToken) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
   })
-  if (!res.ok) {
-    await clearTokens(PROVIDER_ID)
-    throw new Error('reconnect-required')
-  }
+  if (!res.ok) throw new Error('reconnect-required')
   const data = await res.json()
   const record = {
     accessToken: data.access_token,
     refreshToken: data.refresh_token || refreshToken,
     expiresAt: Date.now() + data.expires_in * 1000,
   }
-  await setTokens(PROVIDER_ID, record)
+  if (!await replaceTokensIfUnchanged(PROVIDER_ID, expected, record)) {
+    throw new Error('OneDrive account changed while refreshing')
+  }
   return record
 }
 
 async function ensureToken(providerConfig) {
+  if (providerConfig.docsAccessToken) return providerConfig.docsAccessToken
   let rec = await getTokens(PROVIDER_ID)
   if (!rec) throw new Error('reconnect-required')
   if (isExpired(rec)) {
@@ -133,6 +136,21 @@ async function ensureToken(providerConfig) {
     rec = await refresh(providerConfig.clientId, rec.refreshToken)
   }
   return rec.accessToken
+}
+
+async function captureDocsSession(providerConfig) {
+  const token = await ensureToken(providerConfig)
+  const res = await fetch(`${APPROOT}?$select=id,parentReference`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  })
+  if (!res.ok) throw new Error(`OneDrive account identity failed: ${res.status}`)
+  const item = await res.json()
+  const driveId = item.parentReference?.driveId
+  if (typeof item.id !== 'string' || !item.id || typeof driveId !== 'string' || !driveId) {
+    throw new Error('OneDrive did not identify its drive and app folder')
+  }
+  return { identity: JSON.stringify([driveId, item.id]), provider: { ...providerConfig, docsAccessToken: token } }
 }
 
 // ---- HTTP (isomorphic) ----

@@ -1,7 +1,7 @@
 // Token store — per-provider tokens persisted in IndexedDB.
 // Shared between main thread (writes after OAuth) and service worker (reads + refresh).
 
-import { idbGet, idbSet, idbDel } from '../idb.js'
+import { idbGet, idbSet, idbDel, idbCompareAndSet } from '../idb.js'
 
 const STORE = 'tokens'
 
@@ -20,6 +20,10 @@ export async function getTokens(providerId) {
 
 export async function setTokens(providerId, record) {
   await idbSet(STORE, providerId, { ...record, providerId })
+}
+
+export async function replaceTokensIfUnchanged(providerId, expected, record) {
+  return idbCompareAndSet(STORE, [[providerId, expected]], [[providerId, { ...record, providerId }]])
 }
 
 export async function clearTokens(providerId) {

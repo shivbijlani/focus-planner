@@ -188,6 +188,13 @@ release that includes it:
 '{"backupId":"20261218T120000Z-task609"}' | node package/packages/planner-tools/bin/planner.js docs_backup_import --device-code
 ```
 
+The browser's Docs cache is separate from this OneDrive backup. The
+account-bound sync implementation refuses to bind an existing cache whose
+OneDrive ownership cannot be established, and retains older unscoped drafts.
+`docs_backup_import` does not establish ownership of browser data or recover
+those drafts. Do not clear the browser cache or drafts to work around this
+restriction without preserving and verifying them first.
+
 ## Limits
 
 - Graph has no multi-file transaction; ordering plus idempotent re-planning is

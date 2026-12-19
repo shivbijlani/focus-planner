@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import DocView from './DocView.jsx'
 import { blockAnchor, selectionToAnchor } from './selection.js'
-import { loadDoc, loadHistory, saveDrafts, sendDrafts } from './docsStore.js'
+import { loadDoc, loadDrafts, loadHistory, saveDrafts, sendDrafts } from './docsStore.js'
 
 vi.mock('./docsStore.js', () => ({
-  loadDoc: vi.fn(), loadHistory: vi.fn(), loadDrafts: () => [], legacyDraftNotice: () => null,
+  loadDoc: vi.fn(), loadHistory: vi.fn(), loadDrafts: vi.fn(() => []), legacyDraftNotice: () => null,
   saveDrafts: vi.fn(), sendDrafts: vi.fn(), markRead: vi.fn(), reopen: vi.fn(),
   loadPendingSend: () => null, savePendingSend: vi.fn(),
 }))
@@ -157,8 +157,17 @@ describe('Docs keyboard commenting', () => {
   it('blocks sending while freshness is unknown', async () => {
     await open({ syncState: 'syncing' })
     key(blocks()[0], 'a')
-    expect(screen.getByRole('button', { name: /Send to agent/ }).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /Send to agent/ })).toBeNull()
     expect(sendDrafts).not.toHaveBeenCalled()
+  })
+
+  it('does not load, overwrite or send drafts before account verification', async () => {
+    await open({ syncState: 'stale', draftsEnabled: false })
+    key(blocks()[0], 'a')
+    expect(loadDrafts).not.toHaveBeenCalled()
+    expect(saveDrafts).not.toHaveBeenCalled()
+    expect(sendDrafts).not.toHaveBeenCalled()
+    expect(loadDoc).toHaveBeenCalledWith('d-keyboard', { docs: {} }, { importLegacy: false })
   })
 
   it('does not send an anchor when the document changed during the freshness check', async () => {

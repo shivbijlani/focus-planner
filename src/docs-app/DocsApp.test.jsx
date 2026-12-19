@@ -34,7 +34,7 @@ describe('Docs cache-first sync', () => {
     expect(await screen.findByText('Cached document: d-aaaaaa')).toBeTruthy()
     expect(screen.getByText('Syncing latest...')).toBeTruthy()
     expect(mocks.syncDocs).toHaveBeenCalledWith('pull')
-    finish({ conflicts: [] })
+    finish({ conflicts: [], accountKey: 'account-a' })
     await waitFor(() => expect(screen.queryByText('Syncing latest...')).toBeNull())
     expect(mocks.loadIndex.mock.calls.length).toBeGreaterThanOrEqual(2)
   })

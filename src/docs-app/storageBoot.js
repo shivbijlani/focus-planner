@@ -41,7 +41,7 @@ export async function bootStorage({ host = {}, profile, signal } = {}) {
     const fallback = createProvider(storage.PROVIDERS.LOCAL_STORAGE)
     if (!await fallback.restore()) throw new Error('Docs browser storage could not be restored')
     signal?.throwIfAborted()
-    storage.setActiveProvider(fallback)
+    storage.setActiveProvider(fallback, selectedId ? null : 'browser-local')
   }
   const syncReady = (async () => {
     await storage.registerSyncWorker()

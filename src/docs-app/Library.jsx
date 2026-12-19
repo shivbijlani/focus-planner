@@ -6,7 +6,7 @@ import { filterLibrary, timeAgo } from './util.js'
 
 const TABS = [['needs', 'Needs you'], ['recent', 'Recent'], ['all', 'All']]
 
-export default function Library({ index, draftScope, onOpenDoc, plannerHref, reloadKey }) {
+export default function Library({ index, draftScope, draftsEnabled = true, syncState, onOpenDoc, plannerHref, reloadKey }) {
   const [summaries, setSummaries] = useState({})
   const [draftCounts, setDraftCounts] = useState({})
   const [loadError, setLoadError] = useState(null)
@@ -17,9 +17,9 @@ export default function Library({ index, draftScope, onOpenDoc, plannerHref, rel
   useEffect(() => {
     let cancelled = false
     const ids = Object.keys(index?.docs || {})
-    Promise.all(ids.map(async (id) => [id, await loadReviewSummary(id)])).then((pairs) => {
+    Promise.all(ids.map(async (id) => [id, await loadReviewSummary(id, { importLegacy: draftsEnabled && syncState === 'synced' })])).then((pairs) => {
       if (!cancelled) {
-        setDraftCounts(Object.fromEntries(ids.map((id) => [id, draftCount(id, draftScope)])))
+        setDraftCounts(draftsEnabled ? Object.fromEntries(ids.map((id) => [id, draftCount(id, draftScope)])) : {})
         setSummaries(Object.fromEntries(pairs))
         setLoadError(null)
       }
@@ -27,7 +27,7 @@ export default function Library({ index, draftScope, onOpenDoc, plannerHref, rel
       if (!cancelled) setLoadError(String(e?.message || e))
     })
     return () => { cancelled = true }
-  }, [index, reloadKey, draftScope])
+  }, [index, reloadKey, draftScope, draftsEnabled, syncState])
 
   const cards = useMemo(() => Object.entries(index?.docs || {}).map(([id, e]) => {
     const s = summaries[id]

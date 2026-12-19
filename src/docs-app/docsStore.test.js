@@ -9,7 +9,7 @@ vi.mock('../storage/storage.js', () => ({
   getActiveProvider: () => provider.current,
 }))
 
-import { draftKey, loadDrafts, saveDrafts, loadReviewSummary, markRead, updateReview, validateReviewSet } from './docsStore.js'
+import { draftKey, legacyDraftNotice, loadDrafts, saveDrafts, loadReviewSummary, markRead, updateReview, validateReviewSet } from './docsStore.js'
 
 const at = '2026-10-01T12:00:00Z'
 const primaryId = 'd-primary001'
@@ -59,9 +59,20 @@ describe('Docs storage readers', () => {
     files[`docs/${primaryId}/response.json`] = JSON.stringify({
       version: 1, rev: 1, revisions: [{ rev: 1, at, summary: 'First' }], dispositions: {},
     })
+
     expect((await loadReviewSummary(primaryId)).review.comments).toEqual({})
     expect(Object.keys(files)).toEqual([`docs/${primaryId}/response.json`])
     await expect(markRead(primaryId, 1)).rejects.toThrow('cannot safely write')
+  })
+
+  it('does not import legacy records while reading an unverified source', async () => {
+    files[`docs/${primaryId}/response.json`] = JSON.stringify({
+      version: 1, rev: 1, revisions: [{ rev: 1, at, summary: 'First' }], dispositions: {},
+    })
+    files[reviewPath(primaryId)] = JSON.stringify({ version: 1, comments: {}, reviews: {}, readRev: 1 })
+    const before = { ...files }
+    await loadReviewSummary(primaryId)
+    expect(files).toEqual(before)
   })
 
   describe('Scoped Docs drafts', () => {
@@ -93,6 +104,15 @@ describe('Docs storage readers', () => {
       stored.set(`fp-docs-drafts:${primaryId}`, '[{"id":"legacy"}]')
       for (const scope of [a, b, c]) expect(loadDrafts(primaryId, scope)).toEqual([])
       expect(stored.get(`fp-docs-drafts:${primaryId}`)).toContain('legacy')
+    })
+
+    it('retains and reports pre-binding drafts without attributing them to a verified account', () => {
+      const old = { accountId: 'consumer-browser', sourceId: 's1' }
+      const verified = { accountId: 'consumer-browser:account-a-hash', sourceId: 's1', legacyAccountId: 'consumer-browser' }
+      saveDrafts(primaryId, [{ id: 'legacy' }], old)
+      expect(loadDrafts(primaryId, verified)).toEqual([])
+      expect(legacyDraftNotice(primaryId, verified)).toMatch(/retained/)
+      expect(loadDrafts(primaryId, old)).toEqual([{ id: 'legacy' }])
     })
 
     it('refuses missing scope and delimiter collisions', () => {

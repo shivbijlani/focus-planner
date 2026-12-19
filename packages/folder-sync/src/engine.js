@@ -10,6 +10,7 @@ import { idbGet, idbKeys, idbDel } from './idb.js'
 import { isConsumerVisibleMirrorPath, syncStateKeysForProvider, planMirrorSync } from './reconcile.js'
 import { diag } from '../../diagnostics/src/index.js'
 import { readLocalSnapshot, saveLocalReplica, readAppliedContent, rememberAppliedContent } from './localReplica.js'
+import { docsBindingKey, docsOwnerKey, isDocsSensitivePath } from './docsOwnership.js'
 
 const CHANNEL = 'folder-sync'
 const META_STORE = 'meta'
@@ -178,8 +179,8 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
       verifySource()
       const rec = await idbGet(META_STORE, `local:${name}`)
       if (!rec) return 'skip'
-      const owner = await idbGet(META_STORE, `docs-owner:${name}`)
-      if (owner && localAdapter.sourceKey && localAdapter.sourceKey() !== owner) {
+      const owner = await idbGet(META_STORE, docsOwnerKey(name))
+      if (isDocsSensitivePath(name) && (!owner || !localAdapter.sourceKey || localAdapter.sourceKey() !== owner)) {
         throw new Error(`Docs mirror belongs to a different storage source: ${name}`)
       }
       verifySource()
@@ -190,7 +191,7 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
       // recovered externally. Import it instead of replaying older cached data.
       if (activeContent !== '' && activeContent != null &&
           activeContent !== rec.content && (!applied || activeContent !== applied.content)) {
-        const merged = await saveLocalReplica(name, activeContent, { importing: true })
+        const merged = await saveLocalReplica(name, activeContent, { importing: true, sourceKey: isDocsSensitivePath(name) ? owner : undefined })
         verifySource()
         if (merged !== activeContent) await localAdapter.writeFile(name, merged)
         await rememberAppliedContent(name, merged)
@@ -235,7 +236,12 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
         // rewrites into the app store only triggers a no-op file-tree refresh.
         if (!isConsumerVisibleMirrorPath(name)) continue
         scanned++
-        const outcome = await reconcileMirrorEntry(name)
+        let outcome
+        try { outcome = await reconcileMirrorEntry(name) } catch (error) {
+          if (!isDocsSensitivePath(name)) throw error
+          reportLocalError(error)
+          continue
+        }
         if (outcome === 'write') { changed.push(name); writes++ } else if (outcome === 'delete') { changed.push(name); deletes++ } else skipped++
       }
       diag('folder-sync.reconcile', 'mirror-reconcile-summary', {
@@ -280,7 +286,7 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     const providerConfigs = providers
       .filter(p => intended.has(p.id))
       .map(p => ({ id: p.id, clientId: p.clientId }))
-    sw.postMessage({ type: 'sync', reason, providers: providerConfigs })
+    sw.postMessage({ type: 'sync', reason, providers: providerConfigs, sourceKey: localAdapter.sourceKey?.() })
   }
 
   async function docsBarrier(providerId, mode, paths = []) {
@@ -290,16 +296,21 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
       if (localAdapter.sourceIdentity && localAdapter.sourceIdentity() !== source) {
         throw new Error('Docs storage source changed during sync; retry in the current source')
       }
+      if (localAdapter.sourceKey && localAdapter.sourceKey() !== sourceKey) {
+        throw new Error('Docs storage source changed during sync; retry in the current source')
+      }
     }
     await localReady
     verifySource()
     const provider = providerMap.get(providerId)
     if (!provider || !readIntended().has(providerId)) throw new Error('Connect the Docs storage backup before syncing')
     let legacySeeds
+    let localDocs
     if (mode === 'pull' && sourceKey && localAdapter.listFiles) {
       legacySeeds = {}
       const names = await localAdapter.listFiles()
       verifySource()
+      localDocs = names.filter(name => name.startsWith('docs/'))
       for (const name of names.filter(name => /^docs\/d-[a-z0-9]{6,40}\/review\.json$/.test(name))) {
         legacySeeds[name] = await localAdapter.readFile(name)
         verifySource()
@@ -326,6 +337,7 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
         paths,
         sourceKey,
         legacySeeds,
+        localDocs,
       }, [channel.port2])
       const result = await reply
       verifySource()
@@ -476,6 +488,8 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
       const names = await localAdapter.listFiles()
       for (const name of names) {
         if (!isConsumerVisibleMirrorPath(name)) continue
+        const sourceKey = isDocsSensitivePath(name) ? localAdapter.sourceKey?.() : undefined
+        if (isDocsSensitivePath(name) && (!sourceKey || await idbGet(META_STORE, docsOwnerKey(name)) !== sourceKey)) continue
         const content = await localAdapter.readFile(name)
         const snapshot = await readLocalSnapshot(name)
         const applied = await readAppliedContent(name)
@@ -484,7 +498,7 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
           continue
         }
         if (applied && content === applied.content) continue // unapplied remote update
-        const merged = await saveLocalReplica(name, content, { importing: true })
+        const merged = await saveLocalReplica(name, content, { importing: true, sourceKey })
         if (merged != null && merged !== content) await localAdapter.writeFile(name, merged)
         await rememberAppliedContent(name, merged)
         await enqueue(name)
@@ -503,6 +517,18 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     return preparingLocal
   }
 
+  async function assertLocalDocsWrite(name, sourceKey, previousContent) {
+    if (!sourceKey || !await idbGet(META_STORE, docsBindingKey(sourceKey))) {
+      throw new Error('Docs storage account is not verified; cached data is read-only')
+    }
+    const owner = await idbGet(META_STORE, docsOwnerKey(name))
+    const snapshot = await readLocalSnapshot(name)
+    if ((owner && owner !== sourceKey) ||
+      ((previousContent || snapshot.content != null) && owner !== sourceKey)) {
+      throw new Error(`Docs cache has unknown or different storage ownership: ${name}`)
+    }
+  }
+
   return {
     // ---- local I/O (always immediate) ----
     async readFile(name) {
@@ -511,8 +537,10 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     async writeFile(name, contents) {
       const res = await exclusive(async () => {
         const previousContent = await localAdapter.readFile(name)
+        const sourceKey = isDocsSensitivePath(name) ? localAdapter.sourceKey?.() : undefined
+        if (isDocsSensitivePath(name)) await assertLocalDocsWrite(name, sourceKey, previousContent)
         const r = await localAdapter.writeFile(name, contents)
-        const merged = await saveLocalReplica(name, contents, { previousContent })
+        const merged = await saveLocalReplica(name, contents, { previousContent, sourceKey })
         if (merged !== contents) await localAdapter.writeFile(name, merged)
         await rememberAppliedContent(name, merged)
         return r
@@ -524,10 +552,12 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     async deleteFile(name) {
       await exclusive(async () => {
         const previousContent = await localAdapter.readFile(name)
+        const sourceKey = isDocsSensitivePath(name) ? localAdapter.sourceKey?.() : undefined
+        if (isDocsSensitivePath(name)) await assertLocalDocsWrite(name, sourceKey, previousContent)
         await localAdapter.deleteFile(name)
         // Record files retain row tombstones even when the markdown is removed.
         // Plain files carry an explicit durable file tombstone.
-        await saveLocalReplica(name, null, { previousContent })
+        await saveLocalReplica(name, null, { previousContent, sourceKey })
         await rememberAppliedContent(name, null)
       }).catch(error => { reportLocalError(error); throw error })
       await enqueue(name) // SW will see local missing → delete remote

@@ -34,7 +34,7 @@ export async function validateReviewSet(index, primaryId, read = readText) {
   return texts
 }
 
-export async function loadDoc(docId, index) {
+export async function loadDoc(docId, index, { importLegacy = false } = {}) {
   const entry = index?.docs?.[docId]
   if (!entry) throw new Error(`Document ${docId} is not listed in docs/index.json`)
   const primaryIds = Object.entries(index.docs)
@@ -48,7 +48,7 @@ export async function loadDoc(docId, index) {
   const docText = bodies.get(docId) ?? await readText(docPath(docId))
   if (!docText) throw new Error(`Missing document body for ${docId}`)
   const [review, response] = await Promise.all([
-    loadStoredReview(docId).then(result => result.review), loadStoredResponse(docId),
+    loadStoredReview(docId, { importLegacy }).then(result => result.review), loadStoredResponse(docId, { importLegacy }),
   ])
   return {
     id: docId,
@@ -64,8 +64,8 @@ export async function loadHistory(docId, rev, entry) {
   return text ? validateDocText(text, { docId, entry, expectedRev: rev }) : null
 }
 
-export async function loadReviewSummary(docId) {
-  const [review, response] = await Promise.all([loadStoredReview(docId).then(result => result.review), loadStoredResponse(docId)])
+export async function loadReviewSummary(docId, { importLegacy = false } = {}) {
+  const [review, response] = await Promise.all([loadStoredReview(docId, { importLegacy }).then(result => result.review), loadStoredResponse(docId, { importLegacy })])
   return { review, response }
 }
 
@@ -83,7 +83,7 @@ async function writeRecords(docId, records, provider, knownNames, signal) {
   }
 }
 
-async function loadStoredReview(docId, { signal } = {}) {
+async function loadStoredReview(docId, { signal, importLegacy = true } = {}) {
   const provider = storage.getActiveProvider()
   if (typeof provider?.listDir !== 'function') throw new Error('This storage source cannot list Docs review records')
   const directory = `docs/${docId}`
@@ -92,11 +92,11 @@ async function loadStoredReview(docId, { signal } = {}) {
   const records = await Promise.all([...names].map(async name => ({ name, content: await readText(`${directory}/${name}`) })))
   const legacy = validateReviewText(legacyText)
   const review = await mergeReviewRecords(legacyText, records)
-  if (!provider.docsRecordsReadOnly) await writeRecords(docId, await reviewRecords(serializeReview(legacy)), provider, names, signal)
+  if (importLegacy && !provider.docsRecordsReadOnly) await writeRecords(docId, await reviewRecords(serializeReview(legacy)), provider, names, signal)
   return { review, names, provider }
 }
 
-async function loadStoredResponse(docId) {
+async function loadStoredResponse(docId, { importLegacy = true } = {}) {
   const provider = storage.getActiveProvider()
   if (typeof provider?.listDir !== 'function') throw new Error('This storage source cannot list Docs disposition records')
   const directory = `docs/${docId}`
@@ -104,7 +104,7 @@ async function loadStoredResponse(docId) {
   const names = new Set((await provider.listDir(directory) || []).filter(name => isDispositionRecord(name) || isPublicationRecord(name)))
   const records = await Promise.all([...names].map(async name => ({ name, content: await readText(`${directory}/${name}`) })))
   const merged = await mergeDispositionRecords(response, records)
-  if (!provider.docsRecordsReadOnly) await writeRecords(docId, await dispositionRecords(response), provider, names)
+  if (importLegacy && !provider.docsRecordsReadOnly) await writeRecords(docId, await dispositionRecords(response), provider, names)
   return merged
 }
 
@@ -177,9 +177,11 @@ export function savePendingSend(docId, scope, value) {
   else localStorage.removeItem(key)
 }
 
-export function legacyDraftNotice(docId) {
+export function legacyDraftNotice(docId, scope) {
   try {
-    return localStorage.getItem(`fp-docs-drafts:${docId}`)
+    const oldScope = scope?.sourceId ? { accountId: scope.legacyAccountId || 'consumer-browser', sourceId: scope.sourceId } : null
+    return (localStorage.getItem(`fp-docs-drafts:${docId}`)
+      || (oldScope && (localStorage.getItem(draftKey(docId, oldScope)) || localStorage.getItem(pendingKey(docId, oldScope)))))
       ? 'Older, unscoped drafts are retained on this device but cannot safely be attributed to this account and source. They have not been loaded or deleted.'
       : null
   } catch (error) {

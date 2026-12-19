@@ -57,11 +57,11 @@ function useIsWide() {
   return wide
 }
 
-export default function DocView({ docId, draftScope, index, route, onOpenDoc, onBack, reloadKey, syncState, refreshLatest }) {
+export default function DocView({ docId, draftScope, draftsEnabled = true, index, route, onOpenDoc, onBack, reloadKey, syncState, refreshLatest }) {
   const [data, setData] = useState(null)
   const [loadError, setLoadError] = useState(null)
   const [initialDrafts] = useState(() => {
-    try { return { drafts: loadDrafts(docId, draftScope), pending: loadPendingSend(docId, draftScope), notice: legacyDraftNotice(docId), error: null } }
+    try { return { drafts: draftsEnabled ? loadDrafts(docId, draftScope) : [], pending: draftsEnabled ? loadPendingSend(docId, draftScope) : null, notice: legacyDraftNotice(docId, draftScope), error: null } }
     catch (error) { return { drafts: [], error: error.message } }
   })
   const [drafts, setDrafts] = useState(initialDrafts.drafts)
@@ -97,7 +97,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   // Load (and reload on remote change) the doc, its review and response.
   useEffect(() => {
     let cancelled = false
-    loadDoc(docId, index).then(async (d) => {
+    loadDoc(docId, index, { importLegacy: draftsEnabled && syncState === 'synced' }).then(async (d) => {
       if (cancelled) return
       if (!d) { setLoadError('This document is not on this device yet.'); return }
       setData(d)
@@ -116,19 +116,19 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
       })
     }).catch((e) => !cancelled && setLoadError(String(e?.message || e)))
     return () => { cancelled = true }
-  }, [docId, index, reloadKey])
+  }, [docId, index, reloadKey, draftsEnabled, syncState])
 
   useEffect(() => {
     // Never overwrite unreadable drafts with the empty in-memory state.
-    if (initialDrafts.error) return
+    if (initialDrafts.error || !draftsEnabled) return
     try { saveDrafts(docId, drafts, draftScope); setDraftError(null) }
     catch (error) { setDraftError(error.message) }
-  }, [docId, drafts, draftScope, initialDrafts])
+  }, [docId, drafts, draftScope, draftsEnabled, initialDrafts])
 
   const rev = data ? (data.parsed.header?.rev ?? data.response.rev) : 0
   const shown = viewing ? viewing.parsed : data?.parsed
   const changed = useMemo(() => (viewing ? viewing.changed : baseline?.changed || new Set()), [viewing, baseline])
-  const readOnly = !!viewing || !!pendingSend
+  const readOnly = !!viewing || !!pendingSend || !draftsEnabled || syncState !== 'synced'
   const currentBlock = shown?.blocks.find((b) => b.id === currentBlockId) || shown?.blocks[0]
   const onBlockFocus = useCallback((e) => setCurrentBlockId(e.currentTarget.dataset.block), [])
   const focusBlock = (body) => {
@@ -375,7 +375,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   }
 
   const doMarkRead = useCallback(async (quiet) => {
-    if (!data || viewing) return
+    if (!data || viewing || !draftsEnabled || syncState !== 'synced') return
     if ((data.review.readRev || 0) >= rev) return
     try {
       const review = await markRead(docId, rev, { signal: operationsRef.current?.signal })
@@ -386,13 +386,13 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
       markedReadRef.current = false
       setStorageError(`Couldn't mark this document as read: ${error.message}`)
     }
-  }, [data, viewing, rev, docId])
+  }, [data, viewing, rev, docId, draftsEnabled, syncState])
 
   // readRev advances when the reader reaches the end of the doc.
   const endRef = useRef(null)
   useEffect(() => {
     const el = endRef.current
-    if (!el || !data || viewing || typeof IntersectionObserver === 'undefined') return undefined
+    if (!el || !data || viewing || !draftsEnabled || syncState !== 'synced' || typeof IntersectionObserver === 'undefined') return undefined
     const io = new IntersectionObserver((es) => {
       if (es.some((x) => x.isIntersecting) && !markedReadRef.current) {
         markedReadRef.current = true
@@ -401,7 +401,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
     })
     io.observe(el)
     return () => io.disconnect()
-  }, [data, viewing, doMarkRead])
+  }, [data, viewing, draftsEnabled, syncState, doMarkRead])
 
   const scrollToBlock = useCallback((id, flashIt = true) => {
     const el = document.getElementById(`blk-${id}`)

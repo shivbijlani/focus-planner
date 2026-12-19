@@ -50,6 +50,7 @@ export function getAvailableProviders() {
 // ── Active provider singleton ──────────────────────────
 
 let _provider = null
+let _providerSourceKey = null
 let _engine = null
 
 const LOCAL_FOLDER_ID = 'browser-storage'
@@ -68,7 +69,7 @@ const GOOGLE_CLIENT_ID = import.meta.env?.VITE_GOOGLE_CLIENT_ID
 const localAdapter = {
   id: 'planner-local',
   sourceIdentity: () => _provider,
-  sourceKey: () => localStorage.getItem('fp-active-source') || 'browser-local',
+  sourceKey: () => _providerSourceKey,
   async init() { return true },
   async isReady() { return _provider != null },
   async getFolderName() {
@@ -179,13 +180,13 @@ function mapEngineStatus(s) {
   return { aggregate, folders: { [LOCAL_FOLDER_ID]: { targets } } }
 }
 
-export function setActiveProvider(p) { _provider = p }
+export function setActiveProvider(p, sourceKey = null) { _provider = p; _providerSourceKey = sourceKey }
 export function getActiveProvider() { return _provider }
 export function hasProvider() { return _provider !== null }
 
 export function configureLocalFirstStorage() {
   const provider = createProvider(PROVIDERS.LOCAL_STORAGE)
-  setActiveProvider(provider)
+  setActiveProvider(provider, 'browser-local')
   return provider
 }
 

@@ -138,7 +138,7 @@ export async function setActiveSource(sourceId) {
   localStorage.setItem(ACTIVE_KEY, sourceId)
   clearPendingSource()
   const provider = getProvider(sourceId)
-  setActiveProvider(provider)
+  setActiveProvider(provider, source.providerType === PROVIDERS.LOCAL_STORAGE ? sourceId : null)
   return provider
 }
 

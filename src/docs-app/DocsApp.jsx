@@ -1,5 +1,5 @@
 // Docs app shell: storage boot + hash routing (library, #/d/<id>?block=&comment=).
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as storage from '../storage/storage.js'
 import { parseRoute, docHref } from '../../packages/docs-core/src/index.js'
 import { bootStorage as defaultBootStorage } from '#planner/docs-bootstrap'
@@ -24,7 +24,12 @@ function DocsSession({ host, bootStorage }) {
   const [route, setRoute] = useState(() => parseRoute(window.location.hash))
   const [reloadKey, setReloadKey] = useState(0)
   const [sync, setSync] = useState({ state: 'syncing' })
+  const [accountKey, setAccountKey] = useState(null)
   const syncGeneration = useRef(0)
+  const draftScope = useMemo(() => boot?.draftScope ? {
+    ...boot.draftScope, legacyAccountId: boot.draftScope.accountId,
+    accountId: accountKey ? `${boot.draftScope.accountId}:${accountKey}` : 'unverified',
+  } : null, [boot, accountKey])
 
   useEffect(() => {
     let cancelled = false
@@ -72,8 +77,10 @@ function DocsSession({ host, bootStorage }) {
       await boot?.syncReady
       if (!boot?.syncEligible) throw new Error('Select Browser Storage connected to OneDrive to sync Docs.')
       const result = await storage.syncDocs('pull')
+      if (typeof result.accountKey !== 'string' || !result.accountKey) throw new Error('Docs storage account could not be verified.')
       const next = await loadIndex()
       if (generation === syncGeneration.current) {
+        setAccountKey(result.accountKey)
         setIndex(next)
         setIndexError(null)
         setReloadKey(key => key + 1)
@@ -136,7 +143,7 @@ function DocsSession({ host, bootStorage }) {
     </div>}
     {sync.conflicts?.length > 0 && <div className="dx-boot-warning" role="alert">Local Docs changes were saved as conflict copies before syncing.</div>}
     {route.view === 'doc'
-      ? <DocView key={`${draftScopeKey(boot.draftScope)}:${route.docId}`} draftScope={boot.draftScope} docId={route.docId} index={index} route={route} onOpenDoc={openDoc} onBack={goBack} reloadKey={reloadKey} syncState={sync.state} refreshLatest={refreshLatest} />
-      : <Library key={draftScopeKey(boot.draftScope)} draftScope={boot.draftScope} index={index} onOpenDoc={openDoc} plannerHref={plannerUrl()} reloadKey={reloadKey} />}
+      ? <DocView key={`${draftScopeKey(draftScope)}:${route.docId}`} draftScope={draftScope} draftsEnabled={!!accountKey} docId={route.docId} index={index} route={route} onOpenDoc={openDoc} onBack={goBack} reloadKey={reloadKey} syncState={sync.state} refreshLatest={refreshLatest} />
+      : <Library key={draftScopeKey(draftScope)} draftScope={draftScope} draftsEnabled={!!accountKey} syncState={sync.state} index={index} onOpenDoc={openDoc} plannerHref={plannerUrl()} reloadKey={reloadKey} />}
   </>
 }
