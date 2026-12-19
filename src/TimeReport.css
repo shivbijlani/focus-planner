@@ -1,0 +1,387 @@
+/* Time report: a read-only view of the focus-timer history. Palette follows the app (dark navy) and
+   the PiP timer's phase colors: focus coral, break green. */
+.time-report {
+  --report-focus: #fb7185;
+  --report-break: #4ade80;
+  width: 100%;
+  max-width: 1100px;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  color: #e2e8f0;
+}
+
+.time-report .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.time-report-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.time-report-title {
+  margin: 0;
+  color: #e94560;
+  font-size: 1.6rem;
+  line-height: 1.2;
+}
+
+.time-report-range-caption {
+  margin: 0.2rem 0 0;
+  min-height: 1.2em;
+  color: #94a3b8;
+  font-size: 0.85rem;
+}
+
+.time-report-ranges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid #0f3460;
+  border-radius: 10px;
+  background: rgba(8, 20, 41, 0.6);
+}
+
+.time-report-range {
+  min-height: 36px;
+  padding: 0 0.85rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.time-report-range:hover {
+  background: #0f3460;
+  color: #e2e8f0;
+}
+
+.time-report-range[aria-pressed='true'] {
+  background: #e94560;
+  color: #fff;
+  font-weight: 650;
+}
+
+.time-report-range:focus-visible,
+.time-report-link:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.time-report-note {
+  padding: 1rem 1.1rem;
+  border: 1px solid #1e3a5f;
+  border-radius: 12px;
+  background: rgba(13, 27, 53, 0.72);
+  color: #94a3b8;
+  line-height: 1.5;
+  max-width: 62ch;
+}
+
+.time-report-note p + p,
+.time-report-note p + .time-report-link {
+  margin-top: 0.5rem;
+}
+
+.time-report-note strong {
+  color: #e2e8f0;
+}
+
+.time-report-note.is-error {
+  border-color: #7f1d1d;
+  color: #fecaca;
+}
+
+.time-report-empty-title {
+  color: #e2e8f0;
+  font-weight: 650;
+}
+
+.time-report-link {
+  padding: 0.35rem 0;
+  border: 0;
+  background: none;
+  color: #93c5fd;
+  font: inherit;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.time-report-link:hover {
+  color: #bfdbfe;
+}
+
+.time-report-headline {
+  font-size: 1.25rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.time-report-details {
+  margin-top: 0.2rem;
+  color: #94a3b8;
+  font-size: 0.9rem;
+}
+
+.time-report-chart,
+.time-report-tasks {
+  padding: 1rem 1.1rem 0.9rem;
+  border: 1px solid #1e3a5f;
+  border-radius: 12px;
+  background: rgba(13, 27, 53, 0.72);
+}
+
+.time-report-chart-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  color: #cbd5e1;
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.time-report-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.9rem;
+  color: #94a3b8;
+  font-weight: 400;
+}
+
+.time-report-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.time-report-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.time-report-swatch.is-focus,
+.time-report-bar-fill.is-focus {
+  background: var(--report-focus);
+}
+
+.time-report-swatch.is-break,
+.time-report-bar-fill.is-break {
+  background: var(--report-break);
+  opacity: 0.75;
+}
+
+.time-report-plot {
+  position: relative;
+  padding: 1.1rem 0 1.5rem;
+}
+
+.time-report-scale {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: #64748b;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.time-report-bars {
+  display: grid;
+  grid-template-columns: repeat(var(--bar-count), minmax(0, 1fr));
+  gap: clamp(2px, 0.6vw, 8px);
+  height: 190px;
+  list-style: none;
+  border-bottom: 1px solid #1e3a5f;
+}
+
+.time-report-bar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.time-report-bar-track {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+}
+
+.time-report-bar-stack {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 3px 3px 0 0;
+}
+
+.time-report-bar-fill {
+  display: block;
+  flex-basis: 0;
+  flex-shrink: 0;
+  width: 100%;
+}
+
+.time-report-bar:hover .time-report-bar-track {
+  filter: brightness(1.2);
+}
+
+.time-report-bar-label {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: #94a3b8;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.time-report-tasks table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.time-report-tasks caption {
+  margin-bottom: 0.5rem;
+  color: #cbd5e1;
+  font-size: 0.85rem;
+  font-weight: 650;
+  text-align: left;
+}
+
+.time-report-tasks th,
+.time-report-tasks td {
+  padding: 0.5rem 0.5rem 0.5rem 0;
+  border-top: 1px solid #16294d;
+  text-align: left;
+  vertical-align: middle;
+  font-weight: 400;
+}
+
+.time-report-tasks thead th {
+  border-top: 0;
+  color: #64748b;
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.time-report-tasks .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-right: 1rem;
+}
+
+.time-report-tasks tbody th {
+  max-width: 0;
+  width: 55%;
+}
+
+.time-report-priority {
+  margin-right: 0.45rem;
+}
+
+.time-report-task-title {
+  overflow-wrap: anywhere;
+}
+
+.time-report-task-id {
+  margin-left: 0.5rem;
+  color: #64748b;
+  font-size: 0.78rem;
+}
+
+.time-report-share-col {
+  width: 150px;
+}
+
+.time-report-share-col .time-report-share-bar {
+  display: inline-block;
+  width: 80px;
+  height: 6px;
+  margin-right: 0.5rem;
+  border-radius: 3px;
+  background: #16294d;
+  vertical-align: middle;
+}
+
+.time-report-share-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--report-focus);
+}
+
+.time-report-share-pct {
+  color: #94a3b8;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.time-report-footnote {
+  color: #64748b;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  max-width: 70ch;
+}
+
+.time-report-footnote code {
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.time-report-warning {
+  margin-bottom: 0.4rem;
+  color: #fcd34d;
+}
+
+@media (max-width: 640px) {
+  .time-report-title {
+    font-size: 1.35rem;
+  }
+
+  .time-report-ranges {
+    width: 100%;
+  }
+
+  .time-report-range {
+    flex: 1 1 auto;
+    padding: 0 0.5rem;
+  }
+
+  .time-report-bars {
+    height: 150px;
+  }
+
+  .time-report-share-col {
+    display: none;
+  }
+
+  .time-report-headline {
+    font-size: 1.1rem;
+  }
+}

@@ -7,9 +7,13 @@ describe('technical clutter and cleanup', () => {
     expect(cleanupCategory('.playwright-mcp/console.log')).toBe('Tooling leftovers')
     expect(cleanupCategory('ig-home.md')).toBe('Tooling leftovers')
     expect(cleanupCategory('user-settings.md.bak-20260907')).toBe('Old backup copies')
-    for (const path of ['planner.md', 'journal/task-1.md', 'journal/task-1-briefing.md', 'docs/report.bak', 'sync-conflicts/planner.md.bak-123', 'agent-lore.md', 'planner-rave.md']) {
+    for (const path of ['planner.md', 'journal/task-1.md', 'journal/task-1-briefing.md', 'docs/report.bak', 'sync-conflicts/planner.md.bak-123', 'agent-lore.md', 'planner-rave.md', 'time-log/2026-12.a1b2c3d4.md']) {
       expect(cleanupCategory(path)).toBeNull()
     }
+  })
+  it('keeps the time log out of the sidebar but still reachable through technical files', () => {
+    expect(isSidebarClutter('time-log/2026-12.a1b2c3d4.md')).toBe(true)
+    expect(isSidebarClutter('time-log')).toBe(true)
   })
   it('hides technical files without losing supporting journals or personal directories', () => {
     const tree = [

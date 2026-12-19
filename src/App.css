@@ -117,6 +117,11 @@ body {
   color: #94a3b8;
 }
 
+.storage-footer-toggle.is-active {
+  background: #0f3460;
+  color: #e2e8f0;
+}
+
 .storage-footer-icon { flex-shrink: 0; }
 
 .storage-footer-label {

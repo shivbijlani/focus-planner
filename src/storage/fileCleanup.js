@@ -5,8 +5,8 @@ const INTERNAL_FILES = new Set([
 ])
 
 export function cleanupCategory(path) {
-  // Conflict copies and Docs may be the only surviving version of an edit.
-  if (/^(sync-conflicts|docs|agent-metadata)\//.test(path)) return null
+  // Conflict copies and Docs may be the only surviving version of an edit; the time log is history.
+  if (/^(sync-conflicts|docs|agent-metadata|time-log)\//.test(path)) return null
   if (path.startsWith('.playwright-mcp/') || TOOL_SNAPSHOTS.has(path)) return 'Tooling leftovers'
   if (/\.(bak|backup)(?:[-.]|$)/i.test(path)) return 'Old backup copies'
   return null
@@ -14,7 +14,7 @@ export function cleanupCategory(path) {
 
 export function isSidebarClutter(path) {
   return path.split('/').some(part => part.startsWith('.'))
-    || /^(sync-conflicts|agent-metadata)(\/|$)/.test(path)
+    || /^(sync-conflicts|agent-metadata|time-log)(\/|$)/.test(path)
     || INTERNAL_FILES.has(path)
     || cleanupCategory(path) !== null
 }
