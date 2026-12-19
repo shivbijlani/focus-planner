@@ -447,7 +447,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   const blockNotes = useMemo(() => {
     const m = {}
     for (const it of items) {
-      if (!it.disposition || it.group === 'outdated') continue
+      if (!it.disposition || it.placed?.status === 'outdated') continue
       const b = it.placed?.block || it.anchor?.block
       ;(m[b] = m[b] || []).push(it)
     }

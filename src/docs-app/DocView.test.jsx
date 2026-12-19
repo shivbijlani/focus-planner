@@ -184,6 +184,19 @@ describe('Docs keyboard commenting', () => {
     expect(screen.getByRole('button', { name: /First paragraph/ }).disabled).toBe(true)
   })
 
+  it('does not navigate a resolved older-revision quote as if it were current', async () => {
+    loadDoc.mockResolvedValueOnce({
+      parsed, text: 'revision 2', response: { rev: 2, dispositions: { c_old: { status: 'done', rev: 2, blocks: ['b1'] } } },
+      review: { ...review, comments: {
+        c_old: { rev: 1, anchor: { block: 'b1', quote: 'First paragraph.' }, intent: 'note', body: 'Old note', status: 'open', reviewId: 'rv_old' },
+      } },
+    })
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Comments (0)' }))
+    fireEvent.click(screen.getByRole('tab', { name: /Resolved/ }))
+    expect(screen.getByRole('button', { name: /First paragraph/ }).disabled).toBe(true)
+  })
+
   it('pushes immediately and retries a failed push without recreating the review', async () => {
     await open()
     key(blocks()[0], 'a')
