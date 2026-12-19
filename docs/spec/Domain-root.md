@@ -51,6 +51,10 @@ Even without direct root tests, the code makes several required behaviours expli
 - `vite.config.js` injects a build ID through `define.__APP_BUILD__` and sets `base: '/'`, which the app’s update UI and service-worker registration depend on.
 - `eslint.config.js` treats browser code and Node-side packages differently, so lint failures reflect the actual runtime environment of each subtree.
 
+## End-to-end browser tests
+
+The `e2e/` Playwright specs exercise the built app in a real browser; they are the only automated coverage of root-level behaviour. `e2e/settings.spec.js` covers the settings dialog, the agent editors and the storage providers offered today; `e2e/board.spec.js` covers the mainline board flows (first run, add, priority, move, snooze, search, links); `e2e/agent-metadata.spec.js` covers the 🤖 session links. The app smoke gate is flaky on main for journal reload persistence and settings timing (#826).
+
 ## Failure modes
 
 The root domain’s failures are operational rather than data-model failures. If `server.js` is wrong, the local desktop workflow breaks: the browser cannot browse or edit the planner folder, or the Windows folder picker fails. If `vite.config.js` is wrong, service workers can be served from the wrong place, build IDs disappear, or CI starts collecting non-Vitest plugin self-tests and fails spuriously. If `eslint.config.js` is wrong, lint stops being a meaningful gate because globals or rules no longer match runtime reality. The absence of root-domain tests is itself a limitation worth preserving in the spec: rebuilders should not mistake these contracts for already-verified coverage.

@@ -594,3 +594,19 @@ built-in defaults with `concurrency_source: default` — correct behaviour (a mi
 per `Resolve-PacingSettings` in `oa-state.ps1`), but invisible to the user who never added the
 section. Closing this gap needs a one-time migration or a per-run diff against the template, neither
 of which exists yet.
+
+## The restart-decision core: `reliability-supervisor.mjs`
+
+The tray-hosted supervisor delegates every restart decision to one module,
+`plugins/overnight-agent/checks/reliability-supervisor.mjs`. Its principle is that **a restart is only
+taken when the evidence positively says the work is idle, or when a hard deadline the user approved
+has passed**. Unknown evidence blocks a quiet restart; it never counts as idle. The rejected alternative
+is restarting on a timer alone, which kills unrelated active sessions (the failure reported in #643).
+
+- **Activity classification.** Each session is classified `idle`, `active`, `unknown` or `excluded`. Any sign of pending human interaction, a live tool, background work, startup or a new interactive turn makes it `active`. Missing liveness is `unknown`. Only a corroborated terminal event, or a confirmed-wedged session that was safely disposed with zero events, is `excluded`.
+- **When a restart is due.** Nothing is due while the app is not running, while the user closed it intentionally, or while its age is unknown. A preventive restart becomes due at the target interval (default 3 h) as a *quiet opportunity*, and at the hard interval (default 4 h) as a *hard deadline* that may force termination. A confirmed stall or an urgent consumer recovery request also forces. Memory-pressure recovery is opt-in and off by default.
+- **Cooldown and attempts.** A minimum interval separates restarts (default 60 minutes). Each attempt is persisted before it acts, with bounded evidence, so an interrupted restart is resumable and auditable.
+- **Safe state.** Configuration and state are written by atomic JSON swap with recovery of an interrupted swap, behind an exclusive lock whose stale claims are reclaimable. Unknown configuration keys are rejected rather than ignored.
+- **Injected actuators.** The core calls commands for snapshot, shutdown request, forced termination, launch, readiness and scheduler verification supplied by the platform layer (`consumer-reliability-supervisor.mjs`), so the decision logic is testable without a desktop.
+
+Open gaps: the quiet-window evidence is always incomplete on hosts with hundreds of sessions, so only the hard-deadline restart fires (#720); a restart cleans up all sessions to fix one finished run (#643); and a host-sleep gap leaves no heartbeat record (#638).

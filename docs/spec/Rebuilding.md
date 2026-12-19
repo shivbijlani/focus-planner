@@ -274,6 +274,25 @@ npx vitest run packages/mcp-cred-vault/src/schema.test.js
 
 
 </details>
+## 7b. Build the shared packages and agent tools before the plugin
+
+The ordering rule (`packages/planner-shared-core/src/taskSort.js`, `taskMove.js`) is built first and imported by the board and every other sorter, never copied; see [Domain-planner-shared-core](Domain-planner-shared-core). The Docs library (`packages/docs-core`) comes before the publisher (`packages/docs-publisher`), because the publisher validates every write with the library's own readers; see [Domain-docs-core](Domain-docs-core) and [Domain-docs-publisher](Domain-docs-publisher). The agent tools (`packages/planner-tools`) come last because they reuse the board, journal, sync-merge and Docs modules rather than reimplementing them; see [Domain-planner-tools](Domain-planner-tools).
+
+**Verification for this stage**
+
+> [!NOTE]
+> **Technical detail: concrete example** Optional implementation detail; the surrounding section states the product behavior.
+
+<details>
+<summary><strong>Show technical detail</strong></summary>
+
+```bash
+npx vitest run packages/planner-shared-core packages/docs-core packages/docs-publisher packages/planner-tools
+```
+
+
+</details>
+
 ## 8. Build the Overnight Agent plugin last
 
 The plugin depends on almost every format defined above:

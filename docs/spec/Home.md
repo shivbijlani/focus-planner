@@ -59,6 +59,10 @@ generation pipeline (`scripts`). See [Architecture](Architecture) for how they c
 | [Domain-install-prompt](Domain-install-prompt) | The install/onboarding prompt UI (and its untested-code gap). |
 | [Domain-mcp-cred-vault](Domain-mcp-cred-vault) | Schema-validated credential storage for MCP servers. |
 | [Domain-overnight-agent](Domain-overnight-agent) | The autonomous work-loop plugin: state machine, run phases, self-healing checks. |
+| [Domain-planner-shared-core](Domain-planner-shared-core) | The single shared ordering and move rule for the board. |
+| [Domain-docs-core](Domain-docs-core) | The shared Docs library: parsing, block ids, anchoring, review merge, validation. |
+| [Domain-docs-publisher](Domain-docs-publisher) | `fp-docs`, the sanctioned atomic writer of Docs files. |
+| [Domain-planner-tools](Domain-planner-tools) | Agent CLI/MCP over the planner's own mutation core, with tokenless planning. |
 | [Domain-root](Domain-root) | The Express server, build entry points, and repo-wide lint config. |
 | [Domain-scripts](Domain-scripts) | Build glue, developer-safety scripts, and the spec generation pipeline. |
 | [Domain-storage](Domain-storage) | The multi-provider file storage abstraction underlying the board and sync. |
