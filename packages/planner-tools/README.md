@@ -98,8 +98,11 @@ avoid duplicates. Use one `operationId` per intended change (16-120 of
 | `docs_read` | `taskId`, `includeDrafts?` | task Docs set with editable Markdown, block ids and comments; imports legacy records |
 | `docs_publish` | `taskId`, `summary`, `baseRev`, `draft?`, `linked?`, `dispositions?`, `author?`, `timeZone?`, `operationId` | next Docs revision through the sanctioned publisher; one disposition per open comment |
 
-`docs_comments` returns an array of `{taskId, docId, rev, commentId, quote,
-intent, body, createdAt}`. `rev` is the revision the comment was made on.
+`docs_comments` returns an array of `{taskId, docId, rev, currentRev, outdated,
+commentId, quote, intent, body, createdAt}`. `rev` is the revision the comment
+was made on. When `outdated` is true, the quote belongs to `rev`, not
+`currentRev`, even if the same text appears there. `docs_read` reports the
+comment's `anchorRev` and flags it as outdated.
 `since`, when supplied, is an inclusive UTC creation timestamp. `taskIds`
 restricts the scan to those task numbers; an empty array scans none. Review
 sets include the task's primary and linked documents up to three hops, like

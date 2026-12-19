@@ -9,7 +9,7 @@ import {
   assignBlockIds, docBodyByteLength, docPath, extractDocLinks, historyPath, journalReadLoad,
   parseDoc, parseDraftBlocks, parseDocHeader, parseDocHref, reviewPath, reviewSet, responsePath, validateDocText,
   validateIndexText, validateResponseText, validateReviewText as validateCoreReviewText, DOCS_LIMITS, fencedLineMask,
-  commentStatus, reanchor,
+  commentStatus, placeComment,
   deriveDocState, splitLines, walkVisibleLines,
   mergeReviewRecords, reviewRecords, isReviewRecord, serializeReview,
   dispositionRecords, mergeDispositionRecords, isDispositionRecord, isPublicationRecord, publicationRecord,
@@ -1044,7 +1044,7 @@ export async function readComments({ root, task, io = fs.promises } = {}) {
           id: commentId,
           ...comment,
           state,
-          placement: reanchor(comment.anchor, blockTexts),
+          placement: placeComment(comment, entry.rev, blockTexts),
         }]
       })
       if (comments.length) docs.push({ id, title: entry.title, rev: entry.rev, comments })

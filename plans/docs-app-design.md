@@ -85,8 +85,9 @@ are upgraded they cannot see records created by new clients.
 Disposition records become visible only after a publication marker is written
 following the revision and registry updates. Markers link to the previous
 publication, so an interrupted or overwritten publication cannot silently
-resolve a comment in a different revision. If the lineage is unavailable,
-the affected comments remain open.
+resolve a comment in a different revision. Revision history can bridge old
+publishers without markers. If truncated history makes an older committed
+record's ancestry ambiguous, reading fails explicitly rather than hiding it.
 
 ### 4.1 `index.json`
 
@@ -153,7 +154,11 @@ read as a union with this file.
 
 - Approval is span-scoped: ✅ approves exactly what the selected text proposes.
 - A review is a batch of comments sent together; it has no verdict.
-- Anchor = block id + W3C TextQuote. Re-anchor: same block + quote → quote anywhere → **outdated** (kept and listed, never lost).
+- Anchor = revision + block id + W3C TextQuote. Within that revision, place the
+  quote in the same block or elsewhere. A different revision is **outdated**
+  even when its text still matches; keep the original revision and quote visible.
+  A publication racing a Send can therefore never make an old comment appear
+  to refer to the new revision.
 - Drafts (no `reviewId`) stay on-device until **Send**.
 
 ### 4.4 `response.json` (agent → user)

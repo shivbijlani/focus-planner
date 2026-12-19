@@ -125,7 +125,32 @@ describe('derived state', () => {
         const latest = { version: 1, rev: 3, revisions: [{ rev: 3, op: 'pub3' }], dispositions: {} }
         expect((await mergeDispositionRecords(latest, records)).dispositions).toEqual(old.dispositions)
         const overwritten = { ...latest, revisions: [{ rev: 3, op: 'other' }] }
-        expect((await mergeDispositionRecords(overwritten, records)).dispositions).toEqual({})
+        await expect(mergeDispositionRecords(overwritten, records)).rejects.toThrow('publication ancestry is unavailable')
+      })
+
+      it.each([undefined, 'legacy-operation-5'])('retains a disposition across an old publisher with operation %s', async (op) => {
+        const disposition = { status: 'done', rev: 4, blocks: ['b1'] }
+        const records = [
+          ...await dispositionRecords({ dispositions: { c_a: disposition } }, { publicationId: 'pub4', onlyRev: 4 }),
+          await publicationRecord('pub4', 4),
+          ...await dispositionRecords({ dispositions: { c_b: disposition } }, { publicationId: 'abandoned', onlyRev: 4 }),
+          await publicationRecord('abandoned', 4),
+        ]
+        const response = {
+          rev: 5, dispositions: {},
+          revisions: [{ rev: 5, ...(op ? { op } : {}) }, { rev: 4, op: 'pub4' }],
+        }
+        expect((await mergeDispositionRecords(response, records)).dispositions).toEqual({ c_a: disposition })
+      })
+
+      it('refuses to silently hide a committed disposition when legacy revisions exceed retained history', async () => {
+        const records = [
+          ...await dispositionRecords({ dispositions: { c_a: { status: 'done', rev: 4, blocks: ['b1'] } } }, { publicationId: 'pub4' }),
+          await publicationRecord('pub4', 4),
+        ]
+        await expect(mergeDispositionRecords({
+          rev: 25, dispositions: {}, revisions: [{ rev: 25 }, { rev: 6 }],
+        }, records)).rejects.toThrow('publication ancestry is unavailable')
       })
     })
 

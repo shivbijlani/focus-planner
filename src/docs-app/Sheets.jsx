@@ -101,9 +101,10 @@ export function CommentsPanel({ items, side, initialTab = 'open', focusId, onClo
               <span className="dx-spacer" />
               <span className="dx-meta">{it.rev ? `r${it.rev}` : ''}{it.createdAt ? ` · ${timeAgo(it.createdAt)}` : ''}</span>
             </div>
-            <button type="button" className="dx-comment-quote" onClick={() => onGoTo(it)} disabled={it.group === 'outdated'} title={it.group === 'outdated' ? 'This text is no longer in the document' : 'Go to text'}>
+            <button type="button" className="dx-comment-quote" onClick={() => onGoTo(it)} disabled={it.group === 'outdated'} title={it.placed?.reason === 'revision' ? `This comment is on r${it.placed.anchorRev}, not r${it.placed.currentRev}` : it.group === 'outdated' ? 'This text is no longer in the document' : 'Go to text'}>
               “{excerpt(it.anchor?.quote, 140)}”
             </button>
+            {it.placed?.reason === 'revision' && <p className="dx-hint">Comment on r{it.placed.anchorRev}; current document is r{it.placed.currentRev}.</p>}
             {it.body && <p className="dx-comment-body">{it.body}</p>}
             {it.disposition && (
               <div className={`dx-disposition dx-disp-${it.disposition.status}`}>

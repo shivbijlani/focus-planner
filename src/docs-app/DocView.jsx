@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownBlocks } from '../markdown/MarkdownBlocks.jsx'
 import {
-  parseDocHref, docHref, reanchor, commentStatus, changedBlockIds, outline, linkedFrom, newCommentId,
+  parseDocHref, docHref, placeComment, commentStatus, changedBlockIds, outline, linkedFrom, newCommentId,
   INTENT_META, newReviewId,
 } from '../../packages/docs-core/src/index.js'
 import * as storage from '../storage/storage.js'
@@ -164,10 +164,10 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
     if (!data || viewing || !articleRef.current) return
     const texts = blockTexts(articleRef.current)
     const next = {}
-    for (const c of Object.entries(data.review.comments || {})) next[c[0]] = reanchor(c[1].anchor, texts)
-    for (const d of drafts) next[d.id] = reanchor(d.anchor, texts)
+    for (const c of Object.entries(data.review.comments || {})) next[c[0]] = placeComment(c[1], rev, texts)
+    for (const d of drafts) next[d.id] = placeComment(d, rev, texts)
     setPlacements((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
-  }, [data, drafts, viewing])
+  }, [data, drafts, viewing, rev])
 
   // Paint highlights: open sent comments, drafts, and the focused one.
   useEffect(() => {
@@ -361,6 +361,11 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
       setDrafts(ds => ds.filter(draft => !sentIds.has(draft.id)))
       flash(`Synced ${n} comment${n === 1 ? '' : 's'} for the agent`)
       setStorageError(null)
+      try {
+        await refreshLatest()
+      } catch (error) {
+        setStorageError(`Sent, but couldn't refresh the latest document: ${error?.message || error}`)
+      }
     } catch (e) {
       setStorageError(`Couldn't send: ${e?.message || e}`)
     } finally {
@@ -479,7 +484,7 @@ export default function DocView({ docId, draftScope, index, route, onOpenDoc, on
   }
   if (!data) return <div className="dv"><AppBar title={entry?.title || ''} onBack={onBack} /><div className="dx-loading">Loading…</div></div>
 
-  const openCount = items.filter((i) => i.group === 'open').length
+  const openCount = items.filter((i) => i.group !== 'resolved').length
   const revisions = data.response.revisions?.length ? data.response.revisions : [{ rev, at: data.parsed.header?.published, summary: '' }]
   const viewingSummary = viewing ? revisions.find((r) => r.rev === viewing.rev)?.summary : null
   const from = linkedFrom(index, docId)

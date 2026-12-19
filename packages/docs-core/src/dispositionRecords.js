@@ -47,14 +47,16 @@ export async function mergeDispositionRecords(response, records) {
     publications.set(key, parsed.parentId)
   }
   const committed = new Set()
-  let rev = response.rev
-  let head = response.revisions.find(revision => revision.rev === rev)?.op
-  while (head && rev > 0) {
-    const key = `${head}:${rev}`
-    if (!publications.has(key)) break
-    committed.add(key)
-    head = publications.get(key)
-    rev--
+  for (const revision of response.revisions) {
+    let rev = revision.rev
+    let head = revision.op
+    while (head && rev > 0 && rev <= response.rev) {
+      const key = `${head}:${rev}`
+      if (!publications.has(key) || committed.has(key)) break
+      committed.add(key)
+      head = publications.get(key)
+      rev--
+    }
   }
   for (const { name, content } of records.filter(record => !isPublicationRecord(record.name))) {
     const match = RECORD_NAME.exec(name)
@@ -65,7 +67,14 @@ export async function mergeDispositionRecords(response, records) {
       || (parsed.publicationId !== undefined && (typeof parsed.publicationId !== 'string' || !PUBLICATION_ID.test(parsed.publicationId)))) throw new Error(`Invalid Docs disposition record: ${name}`)
     const disposition = normalize(parsed.id, parsed.disposition)
     if (disposition.rev > response.rev) continue
-    if (parsed.publicationId && !committed.has(`${parsed.publicationId}:${disposition.rev}`)) continue
+    if (parsed.publicationId && !committed.has(`${parsed.publicationId}:${disposition.rev}`)) {
+      const key = `${parsed.publicationId}:${disposition.rev}`
+      const earliest = Math.min(...response.revisions.map(revision => revision.rev))
+      if (publications.has(key) && disposition.rev < earliest) {
+        throw new Error(`Docs publication ancestry is unavailable for revision ${disposition.rev}; preserve the records and repair the history before continuing`)
+      }
+      continue
+    }
     const previous = merged.dispositions[parsed.id]
     if (!previous || disposition.rev > previous.rev ||
       (disposition.rev === previous.rev && JSON.stringify(disposition) > JSON.stringify(previous))) {

@@ -257,7 +257,7 @@ export const docsComments = {
         for (const [commentId, comment] of Object.entries(review.comments)) {
           const state = commentStatus(comment, response.dispositions[commentId])
           if ((state === 'open' || state === 'needs-you') && Date.parse(comment.createdAt) >= since) {
-            result.push({ taskId, docId, rev: comment.rev, commentId, quote: comment.anchor.quote, intent: comment.intent, body: comment.body, createdAt: comment.createdAt })
+            result.push({ taskId, docId, rev: comment.rev, currentRev: response.rev, outdated: comment.rev !== response.rev, commentId, quote: comment.anchor.quote, intent: comment.intent, body: comment.body, createdAt: comment.createdAt })
           }
         }
       }
@@ -269,7 +269,7 @@ export const docsComments = {
 
 // ── docs_read ──────────────────────────────────────────────────────────────
 
-const READ_GUIDANCE = 'Address every open comment: edit the draft text the comment points at (anchor.quote in that doc) and reply in prose in the doc itself. Then call docs_publish with each doc\'s full revised draft, its baseRev, and one disposition per comment (answered/done/declined resolve it; needs-you asks the user back). Never claim the draft is updated until docs_publish returns already_applied.'
+const READ_GUIDANCE = 'Address every open comment. A comment with outdated=true refers to anchorRev, not the current revision; inspect its original context before interpreting it and do not assume its quote anchors the current draft. Reply in prose in the doc itself. Then call docs_publish with each doc\'s full revised draft, its baseRev, and one disposition per comment (answered/done/declined resolve it; needs-you asks the user back). Never claim the draft is updated until docs_publish returns already_applied.'
 
 export const docsRead = {
   readOnly: true,
@@ -321,7 +321,7 @@ export const docsRead = {
         title: d.title,
         rev: d.rev,
         comments: d.comments.map(c => ({
-          id: c.id, state: c.state, intent: c.intent, body: c.body, quote: c.anchor?.quote,
+          id: c.id, state: c.state, intent: c.intent, body: c.body, quote: c.anchor?.quote, anchorRev: c.rev,
           block: c.placement?.block ?? c.anchor?.block, outdated: c.placement?.status === 'outdated',
           reviewId: c.reviewId, createdAt: c.createdAt,
         })),

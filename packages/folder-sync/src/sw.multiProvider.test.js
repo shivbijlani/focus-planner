@@ -73,11 +73,11 @@ async function cycle(order = ['onedrive', 'google-drive']) {
   await work
 }
 
-async function barrier(mode, paths = []) {
+async function barrier(mode, paths = [], { sourceKey, legacySeeds } = {}) {
   let work
   let reply
   events.get('message')({
-    data: { type: 'docs-barrier', provider: { id: 'onedrive' }, mode, paths },
+    data: { type: 'docs-barrier', provider: { id: 'onedrive' }, mode, paths, sourceKey, legacySeeds },
     ports: [{ postMessage: result => { reply = result } }],
     waitUntil: promise => { work = promise },
   })
@@ -154,6 +154,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
       reviews: { [`rv_${id}`]: { submittedAt: '2026-12-19T00:00:00.000Z', rev: 1 } },
       comments: { [`c_${id}`]: { rev: 1, anchor: { block: 'b1', quote: 'Example' }, intent: 'note', body: id, createdAt: '2026-12-19T00:00:00.000Z', reviewId: `rv_${id}`, status: 'open', clock: 1 } },
     })
+
     cloud.files.set(name, makeReview('remote'))
     await idbSet('meta', `mtime:onedrive:${name}`, 1)
     await saveLocalReplica(name, makeReview('local'))
@@ -167,6 +168,21 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     cloud.files.set(name, makeReview('local'))
     const afterStaleWrite = await mergeReviewRecords(cloud.files.get(name), records)
     expect(Object.keys(afterStaleWrite.comments).sort()).toEqual(['c_local', 'c_remote'])
+  })
+
+  it('must refuse to import account A cached comments after reconnecting account B under the same source ID', async () => {
+    const name = 'docs/d-abcdef/review.json'
+    const review = JSON.stringify({
+      version: 1, readRev: 1,
+      reviews: { rv_a: { submittedAt: '2026-12-19T00:00:00.000Z', rev: 1 } },
+      comments: { c_a: { rev: 1, anchor: { block: 'b1', quote: 'Private' }, intent: 'note', body: 'Account A only', createdAt: '2026-12-19T00:00:00.000Z', reviewId: 'rv_a', status: 'open', clock: 1 } },
+    })
+    clouds.get('onedrive').files.set(name, review)
+    expect(await barrier('pull', [], { sourceKey: 's1', legacySeeds: { [name]: review } })).toMatchObject({ ok: true })
+    clouds.set('onedrive', { files: new Map(), writes: [], error: null, onRead: null })
+    const result = await barrier('pull', [], { sourceKey: 's1', legacySeeds: { [name]: review } })
+    expect([...clouds.get('onedrive').files.keys()]).toEqual([])
+    expect(result.ok).toBe(false)
   })
 
   it('acknowledges a Docs pull only after the remote content reaches the mirror', async () => {

@@ -7,7 +7,7 @@ import { graphClient } from '../src/graph.js'
 import { backupAndImportDocs } from '../src/docsMigration.js'
 import { protocol } from '../src/protocol.js'
 import { readStatus, readComments } from '../../docs-publisher/src/publisher.js'
-import { mergeReviewRecords } from '../../docs-core/src/index.js'
+import { emptyReview, mergeReviewRecords, reviewRecords, serializeReview, submitDrafts } from '../../docs-core/src/index.js'
 import { BOARD, COMPLETED, JOURNAL_31, fakeGraph } from './fakeGraph.js'
 
 const T0 = Date.parse('2026-10-21T16:00:00Z')
@@ -89,6 +89,30 @@ function dumpToDisk(g) {
 }
 
 describe('Docs draft -> comment -> better draft loop', () => {
+  it('keeps a concurrently sent comment on the revision the user actually saw', async () => {
+    const { g, run } = setup()
+    const created = await run('docs_publish', {
+      taskId: '31', summary: 'First', draft: PRIMARY, force: true,
+      linked: [{ alias: 'resume', draft: DRAFT_V1 }], operationId: 'muse:test:race-first',
+    })
+    const id = created.result.doc
+    const text = g.read(`docs/${id}/doc.md`)
+    const block = text.match(/<!-- @(b\d+) -->\nApplications close Friday/)[1]
+    const draft = { id: 'c_race', rev: 1, anchor: { block, quote: 'Applications close Friday' }, intent: 'note', body: 'Check the date.' }
+    const comment = submitDrafts(emptyReview(), [draft], { rev: 1, now: T0, reviewId: 'rv_race' }).review
+
+    // The freshness check saw r1, but a publication commits r2 before upload.
+    await run('docs_publish', { taskId: '31', summary: 'Second', baseRev: 1, operationId: 'muse:test:race-second' })
+    for (const record of await reviewRecords(serializeReview(comment))) g.put(`docs/${id}/${record.name}`, record.content)
+
+    const read = await run('docs_read', { taskId: '31' })
+    expect(read.result.comments[0].comments[0]).toMatchObject({
+      id: 'c_race', anchorRev: 1, outdated: true, quote: 'Applications close Friday',
+    })
+    const scan = await run('docs_comments', { status: 'open', taskIds: [31] })
+    expect(scan.result[0]).toMatchObject({ commentId: 'c_race', rev: 1, currentRev: 2, outdated: true })
+  })
+
   it('backs up and verifies every Docs file before an idempotent legacy import', async () => {
     const g = fakeGraph({
       'docs/index.json': '{"version":1,"tasks":{},"docs":{}}',
@@ -313,10 +337,10 @@ describe('docs_comments', () => {
     const res = await run({ status: 'open' })
     expect(res.state).toBe('read_complete')
     expect(res.result).toEqual([
-      { taskId: '31', docId: primary, rev: 1, commentId: 'c_open', quote: 'quote open', intent: 'question', body: 'open', createdAt: at },
-      { taskId: '31', docId: primary, rev: 1, commentId: 'c_needs', quote: 'quote needs', intent: 'question', body: 'needs', createdAt: newer },
-      { taskId: '31', docId: linked, rev: 1, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
-      { taskId: '32', docId: linked, rev: 1, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
+      { taskId: '31', docId: primary, rev: 1, currentRev: 2, outdated: true, commentId: 'c_open', quote: 'quote open', intent: 'question', body: 'open', createdAt: at },
+      { taskId: '31', docId: primary, rev: 1, currentRev: 2, outdated: true, commentId: 'c_needs', quote: 'quote needs', intent: 'question', body: 'needs', createdAt: newer },
+      { taskId: '31', docId: linked, rev: 1, currentRev: 2, outdated: true, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
+      { taskId: '32', docId: linked, rev: 1, currentRev: 2, outdated: true, commentId: 'c_reopened', quote: 'quote reopened', intent: 'question', body: 'reopened', createdAt: at },
     ])
     expect(g.state.calls.filter(c => c.method !== 'GET').every(c =>
       c.url.includes('-record-') || c.url.startsWith('https://upload.example/'))).toBe(true)
@@ -326,7 +350,7 @@ describe('docs_comments', () => {
   it('filters by task and inclusive creation time; empty and unknown task sets are empty', async () => {
     const { run } = fixture()
     expect((await run({ status: 'open', taskIds: ['031', '31'], since: newer })).result)
-      .toEqual([{ taskId: '31', docId: primary, rev: 1, commentId: 'c_needs', quote: 'quote needs', intent: 'question', body: 'needs', createdAt: newer }])
+      .toEqual([{ taskId: '31', docId: primary, rev: 1, currentRev: 2, outdated: true, commentId: 'c_needs', quote: 'quote needs', intent: 'question', body: 'needs', createdAt: newer }])
     expect((await run({ status: 'open', taskIds: [] })).result).toEqual([])
     expect((await run({ status: 'open', taskIds: ['999'] })).result).toEqual([])
     expect((await run({ status: 'open', since: '2026-10-23T00:00:00Z' })).result).toEqual([])

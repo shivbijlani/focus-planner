@@ -82,4 +82,10 @@ describe('Docs storage policy', () => {
     const boot = await bootStorage()
     expect(boot.syncEligible).toBe(false)
   })
+
+  it.each(['onedrive', 'google-drive', 'local-folder'])('does not claim the browser-storage barrier supports direct %s sources', async (providerType) => {
+    mocks.getSources.mockReturnValue([{ id: 's1', providerType }])
+    mocks.restoreSource.mockResolvedValue({})
+    expect((await bootStorage()).syncEligible).toBe(false)
+  })
 })

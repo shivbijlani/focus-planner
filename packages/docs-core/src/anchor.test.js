@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { quoteSelector, findQuote, reanchor, makeAnchor } from './anchor.js'
+import { quoteSelector, findQuote, reanchor, placeComment, makeAnchor } from './anchor.js'
 import { parseDocHref, extractDocLinks, reviewSet, linkedFrom, parseRoute, docHref } from './links.js'
 
 describe('TextQuote anchoring', () => {
@@ -38,6 +38,14 @@ describe('TextQuote anchoring', () => {
     expect(reanchor(a, { b6: 'x', b7: 'rate at 5.9% with' })).toMatchObject({ status: 'anchored', block: 'b7', start: 8, end: 12 })
     expect(reanchor(a, { b7: 'rewritten', b9: 'now at 5.9% with' })).toMatchObject({ status: 'moved', block: 'b9' })
     expect(reanchor(a, { b7: 'gone' })).toEqual({ status: 'outdated' })
+  })
+
+  it('does not silently anchor a comment to a newer revision even when the quote matches', () => {
+    const comment = { rev: 3, anchor: { block: 'b1', quote: 'same text' } }
+    expect(placeComment(comment, 3, { b1: 'same text' })).toMatchObject({ status: 'anchored' })
+    expect(placeComment(comment, 4, { b1: 'same text' })).toEqual({
+      status: 'outdated', reason: 'revision', anchorRev: 3, currentRev: 4,
+    })
   })
 
   it('anchors multi-block selections to start and end blocks', () => {

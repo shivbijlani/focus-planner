@@ -170,6 +170,20 @@ describe('Docs keyboard commenting', () => {
     expect(sendDrafts).not.toHaveBeenCalled()
   })
 
+  it('shows a concurrently sent older-revision comment as outdated even if its quote still matches', async () => {
+    loadDoc.mockResolvedValueOnce({
+      parsed, text: 'revision 2', response: { rev: 2, dispositions: {} },
+      review: { ...review, comments: {
+        c_race: { rev: 1, anchor: { block: 'b1', quote: 'First paragraph.' }, intent: 'note', body: 'Check this', status: 'open', reviewId: 'rv_race' },
+      } },
+    })
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Comments (1)' }))
+    fireEvent.click(screen.getByRole('tab', { name: /Outdated/ }))
+    expect(screen.getByText('Comment on r1; current document is r2.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /First paragraph/ }).disabled).toBe(true)
+  })
+
   it('pushes immediately and retries a failed push without recreating the review', async () => {
     await open()
     key(blocks()[0], 'a')
@@ -181,6 +195,18 @@ describe('Docs keyboard commenting', () => {
     fireEvent.click(retry)
     await waitFor(() => expect(syncDocs).toHaveBeenCalledTimes(2))
     expect(sendDrafts).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes after a successful push and reports a failed recheck without retrying the send', async () => {
+    const refreshLatest = vi.fn().mockResolvedValueOnce({ docs: {} }).mockRejectedValueOnce(new Error('offline'))
+    await open({ refreshLatest })
+    key(blocks()[0], 'a')
+    fireEvent.click(screen.getByRole('button', { name: /Send to agent/ }))
+    await screen.findByText("Sent, but couldn't refresh the latest document: offline")
+    expect(refreshLatest).toHaveBeenCalledTimes(2)
+    expect(syncDocs).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: 'Retry sending' })).toBeNull()
+    expect(lastDrafts()).toEqual([])
   })
 
   it('does not retry a pending send against a newer revision', async () => {

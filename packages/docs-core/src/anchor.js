@@ -133,6 +133,13 @@ export function reanchor(anchor, blockTexts) {
   return { status: 'outdated' }
 }
 
+export function placeComment(comment, currentRev, blockTexts) {
+  if (comment.rev !== currentRev) {
+    return { status: 'outdated', reason: 'revision', anchorRev: comment.rev, currentRev }
+  }
+  return reanchor(comment.anchor, blockTexts)
+}
+
 /**
  * Build an anchor from a selection expressed as block-relative offsets.
  * `startText` / `endText` are the rendered texts of the start and end blocks.
