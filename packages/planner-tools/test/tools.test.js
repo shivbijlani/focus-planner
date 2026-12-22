@@ -110,6 +110,55 @@ describe('priority and moves', () => {
   })
 })
 
+describe('set_parent', () => {
+  const WOKE = BOARD.replace('| 33 | ⚪ | Hotel research | - | 2026-10-03 |  | 31 |', '| 33 | ⚪ | Hotel research | - | 2026-10-03 | 2026-11-01 | 31 |')
+
+  it('changes only the link, keeps section/wake/priority/journal/children, and replays as already_applied', async () => {
+    const { g, run } = setup({ 'planner.md': WOKE, 'planner.md.sync.json': sidecarFor(WOKE) })
+    const journal = g.read('journal/task-31.md')
+    const args = { taskId: '33', parentId: '32', operationId: op() }
+    const res = await run('set_parent', args)
+    expect(res.state).toBe('already_applied')
+    expect(res.result).toMatchObject({ taskId: '33', parentId: '32', previousParentId: '31' })
+    expect(g.read('planner.md')).toContain('| 33 | ⚪ | Hotel research | - | 2026-10-03 | 2026-11-01 | 32 |')
+    expect(g.read('planner.md').split('## Deferred')[1]).toContain('| 33 |')
+    const puts = g.state.calls.filter(c => c.method === 'PUT').length
+    expect(puts).toBe(1)
+    const again = await run('set_parent', args)
+    expect(again.state).toBe('already_applied')
+    expect(g.state.calls.filter(c => c.method === 'PUT').length).toBe(puts)
+
+    // Clearing a parent leaves the task's own children linked to it.
+    await run('set_parent', { taskId: '31', parentId: null, operationId: op() })
+    const board = g.read('planner.md')
+    expect(board).toContain('| 31 | 🔴 | Book flights | - | 2026-10-02 |  |')
+    expect(board).toContain('| 33 | ⚪ | Hotel research | - | 2026-10-03 | 2026-11-01 | 32 |')
+    expect(g.read('journal/task-31.md')).toBe(journal)
+  })
+
+  it('refuses cycles and tasks that are not active, without writing', async () => {
+    const { g, run } = setup()
+    const before = g.read('planner.md')
+    await expect(run('set_parent', { taskId: '30', parentId: '30', operationId: op() })).rejects.toMatchObject({ code: 'PARENT_CYCLE' })
+    await expect(run('set_parent', { taskId: '30', parentId: '33', operationId: op() })).rejects.toMatchObject({ code: 'PARENT_CYCLE' })
+    await expect(run('set_parent', { taskId: '99', parentId: '30', operationId: op() })).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' })
+    await expect(run('set_parent', { taskId: '32', parentId: '12', operationId: op() })).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' })
+    await expect(run('set_parent', { taskId: '32', parentId: '30', operationId: 'short' })).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    expect(g.read('planner.md')).toBe(before)
+    expect(g.state.calls.some(c => c.method === 'PUT')).toBe(false)
+  })
+
+  it('verifies a broker re-plan as already_applied', async () => {
+    const { client } = setup()
+    const args = { taskId: '32', parentId: '31', operationId: op() }
+    const plan = await runToPlan(client, 'set_parent', args)
+    expect(plan.state).toBe('write_required')
+    for (const w of plan.writes) expect(await client.write(w.filename, w.request)).toBe(200)
+    const verified = await runToPlan(client, 'set_parent', args)
+    expect(verified).toMatchObject({ state: 'already_applied', result: { taskId: '32', parentId: '31' } })
+  })
+})
+
 describe('append_journal', () => {
   it('writes an agent-attributed, idempotent note under the owner\'s local date', async () => {
     const { g, run } = setup()
@@ -278,7 +327,7 @@ describe('broker transport', () => {
 
 describe('CLI', () => {
   it('prints its version and runs plan from stdin', () => {
-    expect(spawnSync(process.execPath, [BIN, '--version'], { encoding: 'utf8' }).stdout.trim()).toBe('1.1.0')
+    expect(spawnSync(process.execPath, [BIN, '--version'], { encoding: 'utf8' }).stdout.trim()).toBe('1.2.0')
     const out = spawnSync(process.execPath, [BIN, 'plan'], {
       encoding: 'utf8',
       input: JSON.stringify({ tool: 'find_tasks', arguments: { query: 'pack' }, snapshots: { 'planner.md': { content: BOARD, id: 'a', etag: 'b' } } }),

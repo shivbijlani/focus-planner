@@ -49,6 +49,14 @@ export const TOOL_DEFINITIONS = [
     annotations: mutation,
   },
   {
+    name: 'set_parent',
+    description: 'Re-parent a task (set its Linked ID) or clear its parent with parentId null. Only the parent link changes: ID, title, journal, section, wake date, priority and children stay as they are. Refuses a parent that is the task itself or one of its descendants, and tasks not on the board.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['taskId', 'parentId', 'operationId'], properties: {
+      taskId, parentId: { anyOf: [taskId, { type: 'null' }], description: 'New parent task number, or null to make it a top-level task.' }, operationId,
+    } },
+    annotations: mutation,
+  },
+  {
     name: 'append_journal',
     description: 'Append a note to a task journal, attributed to you (shown as an agent bubble, never as the user). Plain Markdown; no HTML comments or #/## headings outside code fences. Creates the journal if the task has none.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['taskId', 'text', 'author', 'operationId', 'timeZone'], properties: {
@@ -101,7 +109,7 @@ export const TOOL_DEFINITIONS = [
 
 export const BROKER_TOOL = {
   name: 'planner_plan',
-  description: 'Tokenless Focus Planner transport. Performs no HTTP and takes no credentials. Call with tool (find_tasks, get_task, add_task, set_priority, move_task, append_journal, set_todo, complete_task, docs_read, docs_publish), its arguments, and the content/id/etag snapshots you already fetched. Follow read_required by fetching the listed Graph files (it can ask more than once as it discovers files); follow write_required by executing the conditional PUTs in order through the secure Graph broker, then discard snapshots, re-read and call again. Only "already_applied" means a change is saved; never report write_required as done. Start every request with find_tasks.',
+  description: 'Tokenless Focus Planner transport. Performs no HTTP and takes no credentials. Call with tool (find_tasks, get_task, add_task, set_priority, move_task, set_parent, append_journal, set_todo, complete_task, docs_read, docs_publish), its arguments, and the content/id/etag snapshots you already fetched. Follow read_required by fetching the listed Graph files (it can ask more than once as it discovers files); follow write_required by executing the conditional PUTs in order through the secure Graph broker, then discard snapshots, re-read and call again. Only "already_applied" means a change is saved; never report write_required as done. Start every request with find_tasks.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['tool', 'arguments'],
     properties: {
