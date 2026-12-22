@@ -171,6 +171,23 @@ function targetDetail(p, s, id) {
   return text && text[0].toUpperCase() + text.slice(1)
 }
 
+// One line describing the last sync check, for verifying production behaviour:
+// whether the cloud change probe worked, or why a full listing ran (#789).
+export function describeCheck(c) {
+  if (!c) return ''
+  const secs = `${(c.ms / 1000).toFixed(1)} s`
+  const probe = c.probe
+    ? (c.probe.ok ? `delta ${c.probe.status} (${c.probe.items} item${c.probe.items === 1 ? '' : 's'}, ${c.probe.ms} ms)` : `delta failed: ${c.probe.error || c.probe.status}`)
+    : 'no delta'
+  const what = c.mode === 'unchanged'
+    ? 'no remote changes, listing skipped'
+    : c.mode === 'full'
+      ? `full listing of ${c.files ?? '?'} files in ${((c.listMs || 0) / 1000).toFixed(1)} s (${c.why || 'first pass'})`
+      : c.why || c.mode
+  const moved = `↑${(c.uploaded || 0) + (c.deleted || 0)} ↓${c.downloaded || 0}`
+  return `Last check ${clock(c.at)}: ${secs} · ${probe} · ${what} · ${moved} · ${c.worker || 'old worker'}`
+}
+
 function mapEngineStatus(s) {
   const provStates = s?.providers || {}
   const targets = {}
@@ -180,6 +197,7 @@ function mapEngineStatus(s) {
       status: mapTargetStatus(p, s?.state),
       message: p?.error || s?.error || '',
       detail: targetDetail(p, s, id),
+      check: describeCheck(p?.lastCheck),
     }
   }
   const statuses = Object.values(targets).map(t => t.status)
@@ -236,6 +254,7 @@ export function syncStatusEqual(a, b) {
       if ((ta[tid]?.status || '') !== (tb[tid]?.status || '')) return false
       if ((ta[tid]?.message || '') !== (tb[tid]?.message || '')) return false
       if ((ta[tid]?.detail || '') !== (tb[tid]?.detail || '')) return false
+      if ((ta[tid]?.check || '') !== (tb[tid]?.check || '')) return false
     }
   }
   return true

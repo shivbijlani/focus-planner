@@ -96,3 +96,15 @@ describe('makeSyncStatusCoalescer', () => {
     expect(apply).toHaveBeenCalledTimes(1) // only the leading edge ran
   })
 })
+
+describe('progress text is not swallowed (#789)', () => {
+  it('treats a changed progress detail or last check as a new status', () => {
+    const base = { aggregate: 'syncing', detail: 'Uploading 1 of 40', folders: { f: { targets: { onedrive: { status: 'syncing', message: '', detail: 'Uploading 1 of 40', check: '' } } } } }
+    const later = structuredClone(base)
+    later.detail = later.folders.f.targets.onedrive.detail = 'Uploading 30 of 40'
+    expect(sameSyncStatus(base, later)).toBe(false)
+    const checked = structuredClone(base)
+    checked.folders.f.targets.onedrive.check = 'Last check 3:05 PM: 0.4 s'
+    expect(sameSyncStatus(base, checked)).toBe(false)
+  })
+})

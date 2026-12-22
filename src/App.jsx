@@ -5006,6 +5006,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
                 </div>
               </div>}
               {enabledProviders.has(PROVIDERS.GOOGLE_DRIVE) && googleDrive.detail && <div className="settings-dialog-subtle" role="status">{googleDrive.detail}</div>}
+              {enabledProviders.has(PROVIDERS.GOOGLE_DRIVE) && googleDrive.check && <div className="settings-dialog-subtle" data-testid="googleDrive-last-check">{googleDrive.check}</div>}
               {enabledProviders.has(PROVIDERS.GOOGLE_DRIVE) && googleDrive.message && <div className="storage-footer-error">{googleDrive.message}</div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && <div className="sync-target-card">
                 <div className="sync-target-main">
@@ -5038,6 +5039,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
                 </div>
               </div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.detail && <div className="settings-dialog-subtle" role="status">{oneDrive.detail}</div>}
+              {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.check && <div className="settings-dialog-subtle" data-testid="oneDrive-last-check">{oneDrive.check}</div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.message && <div className="storage-footer-error">{oneDrive.message}</div>}
               <div className="storage-footer-note">
                 You can keep using {APP_NAME} without signing in. If you edit offline, backup resumes when you reconnect.

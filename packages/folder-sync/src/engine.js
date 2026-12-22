@@ -280,6 +280,12 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     for (const p of providers) {
       const tok = await getTokens(p.id)
       connected[p.id] = { connected: !!tok, state: tok ? 'idle' : 'disconnected', error: null }
+      if (tok) {
+        // Show the last complete backup and last check right after a reload,
+        // before the worker's first cycle reports back (#789).
+        connected[p.id].lastSuccess = (await idbGet(META_STORE, `last-success:${p.id}`)) || null
+        connected[p.id].lastCheck = ((await idbGet(META_STORE, `cycle-log:${p.id}`)) || []).at(-1) || null
+      }
       // Backfill: any provider with stored tokens is presumed intentionally
       // connected. Ensures the auto-reconnect-on-load behaviour also kicks
       // in for users who connected before this feature shipped.
