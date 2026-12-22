@@ -17,6 +17,7 @@ import {
   listBoardTasks,
   opAddTask,
   opBridgeLinks,
+  opChangeLinkedId,
   opCompleteTask,
   opMoveBetweenSections,
   opSetTaskPriority,
@@ -40,7 +41,7 @@ import { ToolError, requireValue } from './errors.js'
 import { BOARD, BOARD_SIDECAR, COMPLETED, JOURNAL_DIR, TASK_SETTINGS, journalPath } from './paths.js'
 import { docsRead, makeDocsPublish } from './docs.js'
 
-export const VERSION = '1.1.0'
+export const VERSION = '1.2.0'
 
 // ── Input validation ────────────────────────────────────────────────────────
 
@@ -366,6 +367,50 @@ const moveTask = {
   },
 }
 
+/** A row's parent: a task number, '' for none, or null for a non-numeric link the tool must not overwrite. */
+function parentOf(task) {
+  const linked = (task.linkedId || '').trim()
+  if (linked === '' || linked === '-') return ''
+  return /^\d+$/.test(linked) ? linked : null
+}
+
+const setParent = {
+  needs: () => [BOARD],
+  compute(args, snapshots) {
+    const operationId = operationIdArg(args.operationId)
+    const taskId = taskIdArg(args.taskId)
+    const parentId = args.parentId == null || args.parentId === '' ? '' : taskIdArg(args.parentId)
+    const board = requireBoard(snapshots)
+    const task = oneTask(board, taskId)
+    if (!task) throw new ToolError('TASK_NOT_FOUND', `Task ${taskId} is not on the board (Today/Deferred); completed or missing tasks cannot be re-parented.`)
+    if (parentId) {
+      if (parentId === taskId) throw new ToolError('PARENT_CYCLE', `Task ${taskId} cannot be its own parent.`)
+      if (!oneTask(board, parentId)) throw new ToolError('TASK_NOT_FOUND', `Parent task ${parentId} is not on the board (Today/Deferred).`)
+      // Walk up from the new parent; reaching the task means the parent is its descendant.
+      const seen = new Set()
+      for (let id = parentId; id && !seen.has(id);) {
+        seen.add(id)
+        const up = oneTask(board, id)
+        id = up ? parentOf(up) : ''
+        if (id === taskId) throw new ToolError('PARENT_CYCLE', `Task ${parentId} is a descendant of task ${taskId}; making it the parent would create a cycle.`)
+      }
+    }
+    const current = parentOf(task)
+    if (current === null) {
+      throw new ToolError('LINKED_VALUE_CONFLICT', `Task ${taskId}'s Linked ID cell holds "${task.linkedId.trim()}", not a task number; a human must clear it before agents re-parent the task.`)
+    }
+    const result = { taskId, parentId: parentId || null, previousParentId: current || null, operationId }
+    if (current === parentId) return { result: { ...result, previousParentId: parentId || null }, writes: [] }
+    const next = opChangeLinkedId(board, task.rawLine, parentId)
+    const moved = oneTask(next, taskId)
+    const same = (a, b) => ['id', 'idCell', 'section', 'priority', 'title', 'added', 'wake', 'workPriority'].every(k => (a[k] || '') === (b[k] || ''))
+    if (next === board || !moved || parentOf(moved) !== parentId || !same(task, moved)) {
+      throw new ToolError('BOARD_UNAVAILABLE', `Task ${taskId}'s row has no Linked ID cell that can be changed safely.`)
+    }
+    return { result, writes: [{ name: BOARD, content: next, purpose: `Set task ${taskId} parent ${current || 'none'} -> ${parentId || 'none'}` }] }
+  },
+}
+
 function journalBase(snapshots, board, taskId) {
   const existing = content(snapshots, journalPath(taskId))
   if (existing != null) return { text: existing, created: false }
@@ -476,6 +521,7 @@ export const OPERATIONS = {
   add_task: addTask,
   set_priority: setPriority,
   move_task: moveTask,
+  set_parent: setParent,
   append_journal: appendJournal,
   set_todo: setTodo,
   complete_task: completeTask,
