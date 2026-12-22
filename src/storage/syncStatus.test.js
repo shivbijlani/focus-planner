@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
-const engineStatus = vi.hoisted(() => ({ current: {} }))
+const engineStatus = vi.hoisted(() => ({ current: {}, writeFile: vi.fn() }))
 vi.mock('../../packages/folder-sync/src/index.js', async importOriginal => ({
   ...await importOriginal(),
   createSyncEngine: () => ({
     get status() { return engineStatus.current },
     subscribe: listener => { listener(engineStatus.current); return () => {} },
+    writeFile: engineStatus.writeFile,
   }),
 }))
 
-import { TARGET_STATUS, PROVIDERS, syncStatusEqual, getSyncStatus } from './storage.js'
+import { TARGET_STATUS, PROVIDERS, syncStatusEqual, getSyncStatus, setActiveProvider, read, write } from './storage.js'
 
 const LOCAL_FOLDER_ID = 'browser-storage'
 
@@ -31,6 +32,29 @@ describe('syncStatusEqual', () => {
   it('does not call an idle, connected provider backed up before a worker result', () => {
     engineStatus.current = { state: 'idle', providers: { onedrive: { connected: true, state: 'idle' } } }
     expect(getSyncStatus().aggregate).toBe(TARGET_STATUS.PENDING)
+  })
+
+  it('preserves readable alternate boards and rejects app writes before sync can queue them', async () => {
+    const existing = new Map([['planner-rave.md', 'Existing alternate board']])
+    setActiveProvider({ read: async path => existing.get(path) })
+    engineStatus.writeFile.mockClear()
+    try {
+      expect(await read('planner-rave.md')).toBe('Existing alternate board')
+      await expect(write('planner-rave.md', 'edit')).rejects.toThrow('is read-only')
+      await expect(write('Planner-New-Machine.MD', 'new board')).rejects.toThrow('is read-only')
+      expect(engineStatus.writeFile).not.toHaveBeenCalled()
+
+      await write('planner.md', 'canonical board')
+      await write('planner-completed.md', 'canonical archive')
+      await write('Career/planner-notes.md', 'unrelated document')
+      expect(engineStatus.writeFile.mock.calls).toEqual([
+        ['planner.md', 'canonical board'],
+        ['planner-completed.md', 'canonical archive'],
+        ['Career/planner-notes.md', 'unrelated document'],
+      ])
+    } finally {
+      setActiveProvider(null)
+    }
   })
   it('shows pending counts and does not let a busy target hide another target failure', () => {
     engineStatus.current = { state: 'syncing', providers: {

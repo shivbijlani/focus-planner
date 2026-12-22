@@ -5,7 +5,7 @@ import { enqueue, peekAll, dequeue, has as isQueued } from './queue.js'
 import { getTokens } from './auth/tokenStore.js'
 import { idbGet, idbSet, idbKeys, idbDel } from './idb.js'
 import { reconcileRecordsFile, isSidecarPath } from './records.js'
-import { filesToDeleteLocally, planPlainPush, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
+import { filesToDeleteLocally, planPlainPush, planRemoteRepairSeed, remoteSumKey, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
 import { oneDriveProvider } from './providers/oneDrive.js'
 import { googleDriveProvider } from './providers/googleDrive.js'
 import { mockProvider } from './providers/mock.js'
@@ -126,11 +126,14 @@ async function runSync(reason) {
             : { connected: true, state: 'syncing', error: null }
         } catch (e) { fail(p, e) }
       }
+      if (!reconcileDeletes && currentProviders.every(p => contexts.has(p.id) && !providerStatuses[p.id]?.error)) {
+        await reconcileDeletesAcrossProviders(currentProviders, contexts)
+      }
       const queued = await peekAll()
       for (const p of currentProviders) {
         const ps = providerStatuses[p.id]
         if (!ps) continue
-        ps.pending = new Set([...(await getPending(p.id)), ...queued]).size
+        ps.pending = new Set([...(await getPending(p.id)), ...await dropInSync(p.id, queued)]).size
         if (ps.state === 'synced' && ps.pending > 0) ps.state = 'syncing'
       }
       const states = Object.values(providerStatuses).map(s => s.state)
@@ -177,10 +180,17 @@ async function pushProvider(provider) {
   // stopped, and a time budget leaves room for the other providers and the
   // pull phase; whatever is left simply carries over to the next cycle.
   // Missing remote files are not tombstones. Repair an empty/reset target even
-  // if an older worker already marked its first-contact seed complete.
+  // if an older worker already marked its first-contact seed complete, but do
+  // not re-upload a previously synced file that was deleted remotely (#875).
   const pending = planProviderPush({
     pending: await getPending(provider.id),
-    seed: (await localMirrorNames()).filter(name => !remoteNames.has(name)),
+    seed: planRemoteRepairSeed({
+      mirror: await localMirrorNames(),
+      remoteNames,
+      tracked: await trackedRemoteNames(provider.id),
+      isSidecar: isSidecarPath,
+      isRecordFile: name => !!RECORD_CODECS[name],
+    }),
     isRecordFile: name => !!RECORD_CODECS[name],
     isSidecar: isSidecarPath,
   })
@@ -218,9 +228,15 @@ async function pushProvider(provider) {
       await clearRemoteMtime(provider.id, name)
       remoteNames.delete(name)
     } else if (action === 'write') {
-      const res = await provider.writeRemote(provider, name, localContent)
-      await setRemoteMtime(provider.id, name, res.mtime)
-      remoteNames.add(name)
+      // A just-pulled or unchanged file is re-queued for the other targets; do
+      // not upload identical bytes back to a remote that already has them.
+      const sum = await contentSum(localContent)
+      if (!(tracked && remoteNames.has(name) && sum === await getRemoteSum(provider.id, name))) {
+        const res = await provider.writeRemote(provider, name, localContent)
+        await setRemoteMtime(provider.id, name, res.mtime)
+        await setRemoteSum(provider.id, name, sum)
+        remoteNames.add(name)
+      }
     }
     // action === 'skip': first contact with pre-existing remote data — leave the
     // cloud copy intact; the pull step below downloads it (cloud wins).
@@ -287,6 +303,7 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
         await notifyLocalChange(item.name)
       }
       await setRemoteMtime(provider.id, item.name, item.mtime)
+      await setRemoteSum(provider.id, item.name, await contentSum(remoteContent))
     }
   }
 
@@ -326,6 +343,42 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
     } else {
       console.warn(`[folder-sync sw] ${provider.id}: skipping mass deletion of ${toDelete.length} file(s) — remote looks wiped/partial`)
     }
+  }
+}
+
+// With several providers, absence from one cloud is not a deletion: another
+// cloud may legitimately still hold the file, and propagating the delete would
+// destroy data there. But a file this device synced that is now absent from
+// EVERY connected cloud was deleted everywhere; drop the cached copy so it
+// leaves the sidebar instead of lingering as a ghost (#875).
+async function reconcileDeletesAcrossProviders(providers, contexts) {
+  const remoteNames = new Set()
+  const tracked = new Set()
+  const pending = new Set(await peekAll())
+  for (const p of providers) {
+    const { remoteList, remoteNames: names } = contexts.get(p.id)
+    if (!remoteList.length) return
+    for (const name of names) remoteNames.add(name)
+    for (const name of await trackedRemoteNames(p.id)) tracked.add(name)
+    for (const name of await getPending(p.id)) pending.add(name)
+  }
+  const toDelete = filesToDeleteLocally({
+    candidates: tracked,
+    remoteNames,
+    pending,
+    isSidecar: isSidecarPath,
+    isRecordFile: (name) => !!RECORD_CODECS[name],
+  })
+  const deletableCount = [...tracked].filter(
+    (name) => !isSidecarPath(name) && !RECORD_CODECS[name] && !pending.has(name),
+  ).length
+  if (isMassDeletion({ deletableCount, toDeleteCount: toDelete.length })) {
+    console.warn(`[folder-sync sw] skipping mass deletion of ${toDelete.length} file(s) absent from every cloud`)
+    return
+  }
+  for (const name of toDelete) {
+    await deleteLocal(name)
+    for (const p of providers) await clearRemoteMtime(p.id, name)
   }
 }
 
@@ -418,6 +471,17 @@ async function setRemoteMtime(providerId, name, mtime) {
 }
 async function clearRemoteMtime(providerId, name) {
   await idbDel(META_STORE, `mtime:${providerId}:${name}`)
+  await idbDel(META_STORE, remoteSumKey(providerId, name))
+}
+async function contentSum(content) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+async function getRemoteSum(providerId, name) {
+  return (await idbGet(META_STORE, remoteSumKey(providerId, name))) || null
+}
+async function setRemoteSum(providerId, name, sum) {
+  await idbSet(META_STORE, remoteSumKey(providerId, name), sum)
 }
 
 // Names of files we've previously synced with a provider (have a stored remote
@@ -477,7 +541,7 @@ async function fanOutQueue(providers) {
     }
     const plan = planProviderPush({
       pending: await getPending(p.id),
-      queued,
+      queued: await dropInSync(p.id, queued),
       seed,
       isRecordFile: (name) => !!RECORD_CODECS[name],
       isSidecar: isSidecarPath,
@@ -486,6 +550,22 @@ async function fanOutQueue(providers) {
     if (!seeded) await idbSet(META_STORE, seededKey(p.id), Date.now())
   }
   for (const name of queued) await dequeue(name)
+}
+
+// A queued name whose cached bytes match what this provider last stored is
+// already backed up there. Queuing it anyway (reload imports, pulled files fanned
+// out for other targets) inflates "N pending" and the upload backlog (#875).
+async function dropInSync(providerId, names) {
+  const out = []
+  for (const name of names) {
+    if (!RECORD_CODECS[name] && !isSidecarPath(name) && await getRemoteMtime(providerId, name)) {
+      const stored = await getRemoteSum(providerId, name)
+      const content = stored && await readLocal(name)
+      if (content != null && stored === await contentSum(content)) continue
+    }
+    out.push(name)
+  }
+  return out
 }
 
 async function broadcast(partial) {

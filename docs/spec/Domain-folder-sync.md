@@ -53,7 +53,7 @@ export function mergeCollections(local = {}, remote = {}, opts = {}) {
 | `packages/folder-sync/src/queue.js` | `dequeue`, `enqueue`, `has`, `peekAll` | Persistent dirty-file queue. |
 | `packages/folder-sync/src/localReplica.js` | `commitLocalSnapshot`, `preserveLocalConflict`, `readAppliedContent`, `readLocalSnapshot`, `rememberAppliedContent`, `saveLocalReplica` | Durable device replica, explicit edit stamping, replay baseline, and preserved conflict copies. |
 | `packages/folder-sync/src/recordCodecs.js` | `RECORD_CODECS` | Shared board-codec mapping for page and worker. |
-| `packages/folder-sync/src/reconcile.js` | `filesToDeleteLocally`, `isConsumerVisibleMirrorPath`, `isMassDeletion`, `isValidRemotePath`, `mtimeKeysForProvider`, `planMirrorSync`, `planPlainPush`, `shouldPullRemote` | Pure decision logic for pushes, pulls, mirror repair, and deletion propagation. |
+| `packages/folder-sync/src/reconcile.js` | `filesToDeleteLocally`, `isConsumerVisibleMirrorPath`, `isMassDeletion`, `isValidRemotePath`, `mtimeKeysForProvider`, `planMirrorSync`, `planPlainPush`, `planRemoteRepairSeed`, `shouldPullRemote` | Pure decision logic for pushes, pulls, mirror repair, and deletion propagation. |
 | `packages/folder-sync/src/records.js` | `frameHasStructure`, `framePriorityCount`, `isSidecarPath`, `preferPopulatedPriorityFrame`, `preferStructuredFrame`, `reconcileRecordsFile`, `sidecarPath`, `toCollection` | File-level reconcile around the merge core. |
 | `packages/folder-sync/src/sw.js` | — | Background sync worker and record-codec dispatch. |
 
@@ -87,7 +87,11 @@ The domain's behavioural spec comes from `packages/folder-sync/src/codecs/mdTabl
 The UI reports a connected but not-yet-checked target as pending, not backed up. A
 cycle remains in progress while either its per-provider pending list or the shared
 queue contains work, including changes just pulled from another target. Settings
-shows the pending count returned at the end of each cycle.
+shows the pending count returned at the end of each cycle. A queued plain file
+whose cached bytes match the SHA-256 last stored on a provider is already backed
+up there. It is dropped from that provider's pending list and count (#875), so
+pulled files fanned out for other targets, and files re-imported on reload, no
+longer show as hundreds pending or upload again.
 Cloud requests carry a 30-second abort deadline that also covers reading their
 response bodies. A stalled request therefore surfaces an error instead of holding
 the worker's in-flight sync indefinitely. Unfinished pending files remain queued
@@ -108,10 +112,24 @@ until a complete pass and continues to report syncing.
 
 ## Browser reset and cleanup
 
-Settings offers **Clean up & reset**. Technical files are hidden in the sidebar
-by default, with a reversible **Show technical files** preference. This is a
-presentation filter only: files continue to sync. Personal folders, journals,
-supporting task documents, and alternate boards remain visible.
+The sidebar shows the canonical board, a Journal folder, the completed archive,
+and a link to Docs. Journal lists the journals and supporting documents for
+tasks on the active board (Today and Deferred). Other task journals are in a
+collapsed **Completed journals** group. The list uses filenames only; a journal
+is read when opened. Journal links still work. Users are not expected to clean
+up files: alternate boards are not created, remote deletions propagate, and
+unchanged files are not re-uploaded.
+
+Recovery tools are not part of normal Settings. Opening the app with `?support`
+adds **Clean up & reset** to Settings, with **Show technical files**, cleanup
+candidates, and **Reset & sign out**.
+
+Root `planner-*.md` files other than `planner-completed.md` are legacy alternate
+boards, not additional task boards. The Planner editor can open them read-only
+and its normal write API rejects edits or creation at those paths (#875).
+Backup and restore still preserve existing files at their original paths,
+including alternate boards. Hiding them does not remove them from backup or
+make them cleanup candidates.
 
 Browser Storage cleanup lists recognized Playwright output, named browser
 snapshots, and old `.bak`/`.backup` copies. Nothing is selected automatically.
@@ -121,8 +139,11 @@ Conflict copies, Docs, metadata, and live task journals are not bulk-cleanup
 candidates. A backup copy can contain unique edits, so naming is a review aid,
 not proof that its contents are redundant.
 
-**Reset & sign out** is a button in Settings with one short confirmation about
-losing local-only data and keeping cloud backups. After confirmation, a lightweight
+**Reset & sign out** is a support-route Settings button with one short in-app
+confirmation about losing local-only data and keeping cloud backups. Reset,
+cleanup deletion and the standalone `reset.html` page never use a native
+`confirm()`, which embedded and automated browsers can suppress or auto-cancel
+(#875). After confirmation, a lightweight
 reset runner replaces the active app engine and shows progress, not another form
 or checklist. The sync worker refuses
 reset while another same-origin app window is open, stops accepting work, and
@@ -137,7 +158,9 @@ written, reset first stops the worker and checks again for other app windows.
 Only after that acknowledgement does it free planner-owned localStorage and
 write the marker. A refusal to stop backup leaves the legacy files untouched.
 
-After reset, signing in restores the existing remote contents, including clutter
+Reset leaves Planner signed out of every provider and never reconnects on its
+own. This lets the user clean a stale cloud folder before signing in. After
+reset, signing in restores the existing remote contents, including clutter
 that was not deleted from that backup. Finish syncing cleanup deletions before
 resetting. Clearing a browser is not a way to clean the cloud.
 
@@ -147,7 +170,7 @@ This domain treats silent data loss as the primary enemy. The failure modes name
 
 ## Multi-provider safety
 
-The device's durable IndexedDB replica is independent of either cloud. Before the engine can nudge the worker or replay its cache, `initLocal()` imports existing active-store files. Startup imports merge board rows without inferring deletions from absent rows. An empty or scaffolded provider therefore contributes no deletion: the device retains its rows and exports the merged board back to that provider. Missing remote files are repaired even when a previous worker already marked that provider seeded.
+The device's durable IndexedDB replica is independent of either cloud. Before the engine can nudge the worker or replay its cache, `initLocal()` imports existing active-store files. Startup imports merge board rows without inferring deletions from absent rows. An empty or scaffolded provider therefore contributes no deletion: the device retains its rows and exports the merged board back to that provider. Missing remote files are repaired even when a previous worker already marked that provider seeded, except plain files this device already synced with that provider: their absence means they were deleted remotely, so `planRemoteRepairSeed` leaves them to pull-side deletion instead of re-uploading the cached copy (#875). If every tracked plain file is missing at once, the remote is treated as wiped and the full replica is repaired. With one provider, the pull tombstones the cached copy and the engine removes it from the active store, immediately or on the next load. With several providers, absence from one cloud is not treated as a deletion, because propagating it would delete the copy another cloud still holds. The cached copy stays local but is not copied back into the provider that lost it, and a local edit to that file is still uploaded. Once a file this device synced is absent from every connected provider, after each one has been listed successfully, it was deleted everywhere. The worker tombstones the cached copy so it leaves the sidebar, subject to the same pending-edit and mass-deletion guards.
 
 Deliberate board saves/deletes stamp row clocks and tombstones immediately, atomically with the cached markdown and sidecar. Explicit edit clocks advance beyond observed clocks even when the device's wall clock is behind. The worker merges those records, not a deletion inferred from a missing cached file. The empty-board safeguard excludes the structural `__frame__` record; a frame alone is not a populated board. A real clear-to-zero is still supported because the page has already recorded its explicit tombstones.
 

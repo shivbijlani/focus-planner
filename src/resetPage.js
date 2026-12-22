@@ -19,10 +19,16 @@ async function runReset() {
     button.disabled = false
     button.hidden = false
     button.textContent = 'Retry reset'
+    armed = true
   }
 }
+// Two-step in-page confirmation; native confirm() can be suppressed (#875).
+let armed = false
 button.addEventListener('click', () => {
-  if (window.confirm(RESET_CONFIRMATION)) runReset()
+  if (armed) return runReset()
+  armed = true
+  status.textContent = `${RESET_CONFIRMATION} You stay signed out afterwards.`
+  button.textContent = 'Reset this browser now'
 })
 if (sessionStorage.getItem(RESET_CONFIRMED_KEY) === '1') {
   sessionStorage.removeItem(RESET_CONFIRMED_KEY)
