@@ -340,6 +340,13 @@ body {
   color: #fff;
 }
 
+.sidebar-docs-link {
+  display: block;
+  flex-shrink: 0;
+  margin: 0.25rem 0;
+  text-decoration: none;
+}
+
 .file.selected {
   background: #e94560;
   color: #fff;
@@ -4372,6 +4379,19 @@ span.agent-session-link {
   color: #64748b;
   font-size: 0.72rem;
   line-height: 1.35;
+}
+
+.settings-dialog-confirm {
+  border: 1px solid #e94560;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin: 0.5rem 0;
+}
+
+.settings-dialog-confirm p {
+  margin: 0 0 0.5rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
 }
 
 .sync-dot {

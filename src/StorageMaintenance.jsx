@@ -10,9 +10,12 @@ export default function StorageMaintenance({ showClutter, onShowClutter, onDataC
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [archived, setArchived] = useState(false)
+  // In-app confirmation: native confirm() is suppressed or auto-dismissed in
+  // embedded and automated browsers, which made Reset look dead (#875).
+  const [confirming, setConfirming] = useState(null)
   const canList = typeof storage.getActiveProvider()?.listAllPaths === 'function'
   const reset = () => {
-    if (!window.confirm(RESET_CONFIRMATION)) return
+    setConfirming(null)
     try {
       sessionStorage.setItem(RESET_CONFIRMED_KEY, '1')
       window.location.assign(`${import.meta.env.BASE_URL}reset.html`)
@@ -32,7 +35,7 @@ export default function StorageMaintenance({ showClutter, onShowClutter, onDataC
       setError(error.message || 'Maintenance failed')
     } finally { setBusy(false) }
   }
-  const changeSelection = next => { setSelected(next); setArchived(false) }
+  const changeSelection = next => { setSelected(next); setArchived(false); setConfirming(null) }
   const scan = () => run(async () => {
     const paths = await storage.getActiveProvider().listAllPaths()
     setCandidates(paths.filter(path => cleanupCategory(path)).sort())
@@ -44,9 +47,8 @@ export default function StorageMaintenance({ showClutter, onShowClutter, onDataC
     setMessage('Recovery archive downloaded. Keep it before deleting these files.')
   })
   const remove = () => {
-    if (!selected.size || !archived || !window.confirm(
-      `Delete these ${selected.size} selected files from the active source and connected backups? Keep the downloaded recovery archive. Journals and conflict copies not selected here stay intact. Wait for backup to finish before resetting.`,
-    )) return
+    setConfirming(null)
+    if (!selected.size || !archived) return
     run(async () => {
       for (const path of selected) {
         await storage.remove(path)
@@ -65,7 +67,7 @@ export default function StorageMaintenance({ showClutter, onShowClutter, onDataC
       <input type="checkbox" checked={showClutter} onChange={event => onShowClutter(event.target.checked)} />
       {' '}Show technical files in the sidebar
     </label>
-    <p className="settings-dialog-subtle">Hidden files are kept and still backed up. Journals, supporting documents, and personal folders stay visible. Agent settings remain available above.</p>
+    <p className="settings-dialog-subtle">Support view: list every file, including personal folders and read-only alternate boards. Hidden files are kept and still backed up.</p>
     {canList && <>
       <button className="storage-footer-btn sync-target-action" disabled={busy} onClick={scan}>Review cleanup candidates</button>
       {candidates && <>
@@ -88,13 +90,23 @@ export default function StorageMaintenance({ showClutter, onShowClutter, onDataC
         </ul>
         <p>{selected.size} selected</p>
         <button className="storage-footer-btn sync-target-action" disabled={busy || !selected.size} onClick={archive}>Download selected files for recovery</button>
-        <button className="storage-footer-btn settings-files-clear" disabled={busy || !selected.size || !archived} onClick={remove}>Delete selected files</button>
+        <button className="storage-footer-btn settings-files-clear" disabled={busy || !selected.size || !archived} onClick={() => setConfirming('delete')}>Delete selected files</button>
+        {confirming === 'delete' && <div role="alertdialog" aria-label="Confirm deletion" className="settings-dialog-confirm">
+          <p>Delete these {selected.size} selected files from the active source and connected backups? Keep the downloaded recovery archive. Journals and conflict copies not selected here stay intact. Wait for backup to finish before resetting.</p>
+          <button className="storage-footer-btn settings-files-clear" disabled={busy} onClick={remove}>Delete {selected.size} files</button>
+          <button className="storage-footer-btn sync-target-action" onClick={() => setConfirming(null)}>Cancel</button>
+        </div>}
       </>}
     </>}
     {busy && <p role="status">Working...</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="storage-footer-error">{error}</p>}
     <p className="settings-dialog-subtle">Clear this browser and sign out. Cloud backups are kept.</p>
-    <button className="storage-footer-btn sync-target-action" disabled={busy} onClick={reset}>Reset &amp; sign out</button>
+    <button className="storage-footer-btn sync-target-action" disabled={busy} onClick={() => setConfirming('reset')}>Reset &amp; sign out</button>
+    {confirming === 'reset' && <div role="alertdialog" aria-label="Confirm reset" className="settings-dialog-confirm">
+      <p>{RESET_CONFIRMATION} You stay signed out afterwards, so you can clean up the cloud folder before signing in again.</p>
+      <button className="storage-footer-btn settings-files-clear" onClick={reset}>Reset this browser now</button>
+      <button className="storage-footer-btn sync-target-action" onClick={() => setConfirming(null)}>Cancel</button>
+    </div>}
   </div>
 }

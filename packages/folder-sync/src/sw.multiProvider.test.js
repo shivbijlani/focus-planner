@@ -168,7 +168,8 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     await cycle()
     const last = statuses.at(-1)
     expect(last.state).toBe('syncing')
-    expect(last.providers.onedrive.pending).toBeGreaterThan(0)
+    expect(last.providers['google-drive'].pending).toBeGreaterThan(0)
+    expect(last.providers.onedrive.pending).toBe(0)
     await cycle()
     expect(statuses.at(-1).state).toBe('synced')
     expect(statuses.at(-1).providers.onedrive.pending).toBe(0)
@@ -288,6 +289,117 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     await cycle()
     expect(ids(clouds.get('google-drive').files.get(PATH))).toEqual(ids(fullBoard))
     expect(clouds.get('google-drive').files.get('journal/task-1.md')).toBe('# Recovered journal')
+  })
+
+  it('drops a file deleted from the only cloud and never re-uploads the cached copy (#875)', async () => {
+    const cloud = clouds.get('onedrive')
+    const kept = ['planner-completed.md', 'journal/task-1.md', 'journal/task-2.md']
+    const removed = ['planner-rave.md', 'Career/research.md']
+    for (const name of [...kept, ...removed]) {
+      await saveLocalReplica(name, `# ${name}`, { importing: true })
+      cloud.files.set(name, `# ${name}`)
+      await idbSet('meta', `mtime:onedrive:${name}`, 1)
+    }
+    await idbSet('meta', 'seeded:onedrive', 1)
+    for (const name of removed) cloud.files.delete(name)
+
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+
+    for (const name of removed) {
+      expect(cloud.files.has(name)).toBe(false)
+      expect(cloud.writes).not.toContain(name)
+      expect((await readLocalSnapshot(name)).content).toBeNull()
+      expect(posts).toContainEqual({ type: 'remote-update', name })
+    }
+    for (const name of kept) expect((await readLocalSnapshot(name)).content).toBe(`# ${name}`)
+  })
+
+  it('drains pulled files without uploading identical copies back to the same cloud', async () => {
+    const cloud = clouds.get('onedrive')
+    for (let i = 1; i <= 5; i++) cloud.files.set(`journal/task-${i}.md`, `# Journal ${i}`)
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+
+    await saveLocalReplica('journal/task-1.md', '# Journal 1 edited')
+    await enqueue('journal/task-1.md')
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual(['journal/task-1.md'])
+    expect(cloud.files.get('journal/task-1.md')).toBe('# Journal 1 edited')
+  })
+
+  it('does not copy a file deleted from one cloud back into it from the cached replica', async () => {
+    const onedrive = clouds.get('onedrive')
+    for (const name of ['journal/task-1.md', 'planner-rave.md']) {
+      await saveLocalReplica(name, `# ${name}`, { importing: true })
+      for (const id of ['onedrive', 'google-drive']) {
+        clouds.get(id).files.set(name, `# ${name}`)
+        await idbSet('meta', `mtime:${id}:${name}`, 1)
+        await idbSet('meta', `seeded:${id}`, 1)
+      }
+    }
+    onedrive.files.delete('planner-rave.md')
+    await cycle()
+    expect(onedrive.files.has('planner-rave.md')).toBe(false)
+    expect((await readLocalSnapshot('planner-rave.md')).content).toBe('# planner-rave.md')
+  })
+
+  it('drops a file deleted from every connected cloud and re-uploads it to neither (#875)', async () => {
+    const names = ['journal/task-1.md', 'journal/task-2.md', 'planner-rave.md']
+    for (const name of names) {
+      await saveLocalReplica(name, `# ${name}`, { importing: true })
+      for (const id of ['onedrive', 'google-drive']) {
+        clouds.get(id).files.set(name, `# ${name}`)
+        await idbSet('meta', `mtime:${id}:${name}`, 1)
+        await idbSet('meta', `seeded:${id}`, 1)
+      }
+    }
+    for (const id of ['onedrive', 'google-drive']) clouds.get(id).files.delete('planner-rave.md')
+
+    await cycle()
+    await cycle()
+
+    expect((await readLocalSnapshot('planner-rave.md')).content).toBeNull()
+    expect(posts).toContainEqual({ type: 'remote-update', name: 'planner-rave.md' })
+    for (const id of ['onedrive', 'google-drive']) {
+      expect(clouds.get(id).files.has('planner-rave.md')).toBe(false)
+      expect(clouds.get(id).writes).not.toContain('planner-rave.md')
+    }
+    expect((await readLocalSnapshot('journal/task-1.md')).content).toBe('# journal/task-1.md')
+  })
+
+  it('does not count or re-upload unchanged files re-queued after a pull or reload (#875)', async () => {
+    const cloud = clouds.get('onedrive')
+    const names = Array.from({ length: 5 }, (_, i) => `journal/task-${i}.md`)
+    for (const name of names) cloud.files.set(name, `# ${name}`)
+
+    await cycle(['onedrive'])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+
+    for (const name of names) await enqueue(name)
+    await saveLocalReplica('journal/task-0.md', '# edited')
+    await enqueue('journal/task-0.md')
+    cloud.writes.length = 0
+    await cycle(['onedrive'])
+
+    expect(cloud.writes).toEqual(['journal/task-0.md'])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+    expect(await idbGet('meta', 'pending:onedrive')).toEqual([])
+  })
+
+  it('still repairs a wiped cloud that lost every tracked file', async () => {
+    const cloud = clouds.get('onedrive')
+    for (const name of ['journal/task-1.md', 'journal/task-2.md']) {
+      await saveLocalReplica(name, `# ${name}`, { importing: true })
+      await idbSet('meta', `mtime:onedrive:${name}`, 1)
+    }
+    await idbSet('meta', 'seeded:onedrive', 1)
+    cloud.files.set('unrelated.md', 'x')
+    await cycle(['onedrive'])
+    expect(cloud.files.get('journal/task-1.md')).toBe('# journal/task-1.md')
+    expect(cloud.files.get('journal/task-2.md')).toBe('# journal/task-2.md')
   })
 
   it('preserves both journal versions rather than silently losing local content on first contact', async () => {

@@ -28,7 +28,7 @@ for (const phone of [false, true]) {
     if (phone) await page.getByRole('button', { name: /Open Planner menu/ }).click()
 
     const sidebar = page.locator('.sidebar-file-tree')
-    const folder = sidebar.getByRole('button', { name: /journal/ })
+    const folder = sidebar.getByRole('button', { name: /Journal \d+$/ })
     await folder.click()
     await expect(folder.locator('.folder-count')).toHaveText('2')
     const journal = sidebar.getByRole('button', { name: /task-431\.md/ })
@@ -45,7 +45,7 @@ for (const phone of [false, true]) {
 test('journal and supporting document remain independently accessible with unchanged contents and links', async ({ page }) => {
   await seedJournalAndReport(page)
   const sidebar = page.locator('.sidebar-file-tree')
-  await sidebar.getByRole('button', { name: /journal/ }).click()
+  await sidebar.getByRole('button', { name: /Journal \d+$/ }).click()
   const journal = sidebar.getByRole('button', { name: /task-431\.md/ })
   const report = sidebar.getByRole('button', { name: /task-431-webmcp-evaluation\.md/ })
   const view = page.locator('.journal-chat-view')

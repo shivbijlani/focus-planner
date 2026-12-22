@@ -15,7 +15,8 @@ vi.mock('./idb.js', () => ({
     return true
   },
 }))
-vi.mock('./queue.js', () => ({ enqueue: async () => {}, peekAll: async () => [] }))
+const queued = []
+vi.mock('./queue.js', () => ({ enqueue: async (n) => { queued.push(n) }, peekAll: async () => [] }))
 vi.mock('./auth/tokenStore.js', () => ({ getTokens: async () => null, clearTokens: async () => {} }))
 
 const { createSyncEngine } = await import('./engine.js')
@@ -48,6 +49,7 @@ function adapter() {
 describe('engine: local writes and the mirror replay share one lane (#826)', () => {
   beforeEach(() => {
     meta.clear()
+    queued.length = 0
     vi.useFakeTimers()
     vi.stubGlobal('BroadcastChannel', undefined)
   })
@@ -165,5 +167,24 @@ describe('engine: local writes and the mirror replay share one lane (#826)', () 
     await vi.advanceTimersByTimeAsync(900)
     expect(local.files.get('journal/task-1.md')).toBe('Remote update')
     expect(meta.get('applied:journal/task-1.md').content).toBe('Remote update')
+  })
+  it('drops a cached file the worker deleted remotely while no window was open, without re-importing it (#875)', async () => {
+    const local = adapter()
+    local.files.set('planner-rave.md', 'stale fork')
+    local.files.set('journal/task-1.md', 'kept')
+    const engine = createSyncEngine({ localAdapter: local, providers: [], deferLocalInit: true, redirectUri: '' })
+    await engine.initLocal()
+    await vi.advanceTimersByTimeAsync(900)
+    queued.length = 0
+    meta.set('local:planner-rave.md', { deleted: true, mtime: 2 })
+
+    const reloaded = createSyncEngine({ localAdapter: local, providers: [], deferLocalInit: true, redirectUri: '' })
+    await reloaded.initLocal()
+    await vi.advanceTimersByTimeAsync(900)
+
+    expect(local.files.has('planner-rave.md')).toBe(false)
+    expect(local.files.get('journal/task-1.md')).toBe('kept')
+    expect(meta.get('local:planner-rave.md').deleted).toBe(true)
+    expect(queued).not.toContain('planner-rave.md')
   })
 })
