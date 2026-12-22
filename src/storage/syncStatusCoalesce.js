@@ -22,6 +22,7 @@ export function sameSyncStatus(a, b) {
   if (a === b) return true
   if (!a || !b) return false
   if (a.aggregate !== b.aggregate) return false
+  if ((a.detail || '') !== (b.detail || '')) return false
   const fa = a.folders || {}
   const fb = b.folders || {}
   const folderKeys = new Set([...Object.keys(fa), ...Object.keys(fb)])
@@ -34,6 +35,10 @@ export function sameSyncStatus(a, b) {
       const xb = tb[tk] || {}
       if (xa.status !== xb.status) return false
       if ((xa.message || '') !== (xb.message || '')) return false
+      // Progress, waiting count, last backup and last check live here; without
+      // this they froze at their first value during a backup (#789).
+      if ((xa.detail || '') !== (xb.detail || '')) return false
+      if ((xa.check || '') !== (xb.check || '')) return false
     }
   }
   return true

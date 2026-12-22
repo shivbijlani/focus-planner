@@ -6,15 +6,24 @@ import { enqueue } from './queue.js'
 import { createSyncEngine } from './engine.js'
 import { readLocalSnapshot, saveLocalReplica } from './localReplica.js'
 import { mdTableCodec } from './codecs/mdTable.js'
+import { quickXorHash } from './contentHash.js'
 
 const clouds = vi.hoisted(() => new Map())
 const makeProvider = vi.hoisted(() => id => ({
   id,
   async listRemote() {
-    return [...clouds.get(id).files].map(([name]) => ({ name, mtime: 1 }))
+    const cloud = clouds.get(id)
+    cloud.lists = (cloud.lists || 0) + 1
+    if (cloud.listError) throw cloud.listError
+    return [...cloud.files].map(([name, content]) => ({
+      name,
+      mtime: cloud.mtimes?.get(name) ?? 1,
+      hashes: cloud.hashes ? { quickXor: quickXorHash(new TextEncoder().encode(content)) } : null,
+    }))
   },
   async readRemote(_provider, name) {
     const cloud = clouds.get(id)
+    cloud.reads?.push(name)
     if (cloud.onRead) await cloud.onRead(name)
     if (cloud.error) throw cloud.error
     return cloud.files.get(name) ?? null
@@ -24,12 +33,28 @@ const makeProvider = vi.hoisted(() => id => ({
     if (cloud.onWrite) await cloud.onWrite(name)
     cloud.writes.push(name)
     cloud.files.set(name, content)
-    return { mtime: Date.now() }
+    const mtime = Date.now()
+    cloud.log?.push(`${name.split('/').pop()}|${mtime}`)
+    return { mtime }
   },
   async deleteRemote(_provider, name) {
     const cloud = clouds.get(id)
     if (cloud.onDelete) await cloud.onDelete(name)
     cloud.files.delete(name)
+    cloud.log?.push(`${name.split('/').pop()}|deleted`)
+  },
+  // Simulated delta feed, enabled per test with `cloud.log = []`.
+  get probeChanges() {
+    const cloud = clouds.get(id)
+    if (!cloud?.log) return undefined
+    return async (_provider, { deltaLink, ignore = [] } = {}) => {
+      cloud.probes = (cloud.probes || 0) + 1
+      if (cloud.expireDelta) return { deltaLink: null, changed: true }
+      const next = `d:${cloud.log.length}`
+      if (!deltaLink) return { deltaLink: next, changed: true }
+      const since = cloud.log.slice(Number(deltaLink.slice(2)))
+      return { deltaLink: next, changed: since.some(entry => !ignore.includes(entry)) }
+    }
   },
 }))
 vi.mock('./providers/oneDrive.js', () => ({ oneDriveProvider: () => makeProvider('onedrive') }))
@@ -89,7 +114,7 @@ beforeEach(async () => {
     for (const key of await idbKeys(store)) await idbDel(store, key)
   }
   for (const id of ['onedrive', 'google-drive']) {
-    clouds.set(id, { files: new Map(), writes: [], error: null, onRead: null })
+    clouds.set(id, { files: new Map(), writes: [], reads: [], error: null, onRead: null })
     await setTokens(id, { accessToken: 'test', expiresAt: Date.now() + 3600_000 })
   }
   // Reevaluate the actual worker's event handlers/inFlight state, not a copy of
@@ -141,7 +166,7 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     expect(await idbGet('meta', 'pending:onedrive')).toEqual(['b.log'])
     cloud.onDelete = null
     await vi.advanceTimersByTimeAsync(1000)
-    expect(statuses.filter(status => status.state === 'syncing' && !status.lastSync)).toHaveLength(2)
+    await vi.waitFor(() => expect(statuses.filter(status => status.lastSync)).toHaveLength(2))
     await cycle(['onedrive'])
     expect(cloud.files.size).toBe(0)
     expect(statuses.at(-1).state).toBe('synced')
@@ -528,8 +553,311 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     expect(await idbGet('meta', 'pending:google-drive')).toContain(PATH)
     expect(statuses.at(-1).providers['google-drive'].state).toBe(message === 'reconnect-required' ? 'reconnect-required' : 'error')
     clouds.get('google-drive').error = null
+    // The failed provider backs off rather than retrying on every nudge.
+    if (message !== 'reconnect-required') {
+      expect(statuses.at(-1).providers['google-drive'].retryAt).toBeGreaterThan(Date.now())
+      await cycle()
+      expect(clouds.get('google-drive').writes).toEqual([])
+      vi.setSystemTime(statuses.at(-1).providers['google-drive'].retryAt + 1)
+    }
     await cycle()
     expect(ids(clouds.get('google-drive').files.get(PATH))).toEqual(ids(fullBoard))
     log.mockRestore()
+  })
+})
+
+describe('incremental backup (#789)', () => {
+  const journals = n => Array.from({ length: n }, (_, i) => `journal/task-${i}.md`)
+  async function syncedWith(cloud, names) {
+    for (const name of names) {
+      cloud.files.set(name, `# ${name}`)
+      await saveLocalReplica(name, `# ${name}`, { importing: true })
+      await idbSet('meta', `mtime:onedrive:${name}`, 1)
+    }
+    await idbSet('meta', 'seeded:onedrive', 1)
+  }
+
+  it('uses the listing hash so files synced before checksums existed are not uploaded again', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.hashes = true
+    const names = journals(40)
+    await syncedWith(cloud, names)
+    for (const name of names) await enqueue(name)
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+  })
+
+  it('does not download files whose cloud timestamp moved but whose content did not', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.hashes = true
+    const names = journals(30)
+    await syncedWith(cloud, names)
+    cloud.mtimes = new Map(names.map(name => [name, 5]))
+    cloud.files.set('journal/task-0.md', '# changed in the cloud')
+    await cycle(['onedrive'])
+    expect(cloud.reads).toEqual(['journal/task-0.md'])
+    expect((await readLocalSnapshot('journal/task-0.md')).content).toBe('# changed in the cloud')
+    expect(await idbGet('meta', 'mtime:onedrive:journal/task-1.md')).toBe(5)
+  })
+
+  it('leaves tool output in dot-folders out of sync without deleting anything', async () => {
+    const cloud = clouds.get('onedrive')
+    await syncedWith(cloud, ['journal/task-1.md', '.playwright-mcp/old.log'])
+    cloud.files.delete('.playwright-mcp/old.log')
+    cloud.files.set('.playwright-mcp/new.log', 'tool output')
+    await saveLocalReplica('.playwright-mcp/local.log', 'local tool output')
+    await enqueue('.playwright-mcp/local.log')
+    await cycle(['onedrive'])
+    expect(cloud.reads).toEqual([])
+    expect(cloud.writes).toEqual([])
+    expect((await readLocalSnapshot('.playwright-mcp/old.log')).content).toBe('# .playwright-mcp/old.log')
+    expect((await readLocalSnapshot('.playwright-mcp/new.log')).content).toBeNull()
+    expect(await idbGet('meta', 'mtime:onedrive:.playwright-mcp/old.log')).toBeUndefined()
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+  })
+
+  it('backs up everything else when the cloud rejects one file, then names it as stuck', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.onWrite = async name => { if (name === 'journal/bad.md') throw new Error('OneDrive write failed: 400') }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const name of ['journal/bad.md', 'journal/good-1.md', 'journal/good-2.md']) {
+      await saveLocalReplica(name, `# ${name}`)
+      await enqueue(name)
+    }
+    await cycle(['onedrive'])
+    expect(cloud.files.get('journal/good-1.md')).toBe('# journal/good-1.md')
+    expect(cloud.files.get('journal/good-2.md')).toBe('# journal/good-2.md')
+    expect(await idbGet('meta', 'pending:onedrive')).toEqual(['journal/bad.md'])
+    for (let i = 0; i < 3; i++) {
+      vi.setSystemTime(Date.now() + 600_000)
+      await cycle(['onedrive'])
+    }
+    const last = statuses.at(-1).providers.onedrive
+    expect(last.state).toBe('error')
+    expect(last.stuck).toEqual([{ name: 'journal/bad.md', error: 'OneDrive write failed: 400', count: 4 }])
+    expect(last.error).toContain('journal/bad.md')
+    expect(last.retryAt).toBeGreaterThan(Date.now())
+    warn.mockRestore()
+  })
+
+  it('waits out a throttled cloud for its Retry-After unless the user asks to sync now', async () => {
+    const cloud = clouds.get('onedrive')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    cloud.listError = Object.assign(new Error('OneDrive is busy (429); retrying in 120s'), { transient: true, retryAfterMs: 120_000 })
+    await saveLocalReplica('journal/task-1.md', '# new')
+    await enqueue('journal/task-1.md')
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'error', retryAt: Date.now() + 120_000 })
+    cloud.listError = null
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual([])
+    let work
+    events.get('message')({ data: { type: 'sync', providers: [{ id: 'onedrive' }], reason: 'manual' }, waitUntil: p => { work = p } })
+    await work
+    expect(cloud.writes).toEqual(['journal/task-1.md'])
+    expect(statuses.at(-1).providers.onedrive.state).toBe('synced')
+    log.mockRestore()
+  })
+
+  it('restores in parallel, reports progress, and records the last successful backup', async () => {
+    const cloud = clouds.get('onedrive')
+    for (const name of journals(20)) cloud.files.set(name, `# ${name}`)
+    let inFlight = 0
+    let peak = 0
+    cloud.onRead = async () => {
+      peak = Math.max(peak, ++inFlight)
+      await Promise.resolve()
+      await Promise.resolve()
+      inFlight--
+    }
+    await cycle(['onedrive'])
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(6)
+    for (const name of journals(20)) expect((await readLocalSnapshot(name)).content).toBe(`# ${name}`)
+    const progress = statuses.filter(s => s.progress).map(s => s.progress)
+    expect(progress.at(-1)).toMatchObject({ provider: 'onedrive', phase: 'downloading', done: 20, total: 20 })
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', progress: null, providers: { onedrive: { lastSuccess: Date.now() } } })
+  })
+})
+
+describe('remote deletion beats a stale queued upload (#875 regression, Dec 22)', () => {
+  async function trackedFile(cloud, name, content) {
+    cloud.files.set(name, content)
+    await saveLocalReplica(name, content, { importing: true })
+    await idbSet('meta', `mtime:onedrive:${name}`, 1)
+  }
+
+  it('drops a queued, unchanged file that was deleted from the cloud after it was queued', async () => {
+    const cloud = clouds.get('onedrive')
+    await trackedFile(cloud, 'journal/task-1.md', '# keep')
+    await trackedFile(cloud, 'planner-rave.md', '# fork')
+    await trackedFile(cloud, 'notes/old.md', '# old')
+    await idbSet('meta', 'seeded:onedrive', 1)
+    // Queued before the delete, as a slow backlog leaves them (no checksum yet).
+    await idbSet('meta', 'pending:onedrive', ['planner-rave.md', 'notes/old.md'])
+    cloud.files.delete('planner-rave.md')
+    cloud.files.delete('notes/old.md')
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual([])
+    expect(cloud.files.has('planner-rave.md')).toBe(false)
+    expect(cloud.files.has('notes/old.md')).toBe(false)
+    expect((await readLocalSnapshot('planner-rave.md')).content).toBeNull()
+    expect((await readLocalSnapshot('notes/old.md')).content).toBeNull()
+    expect((await readLocalSnapshot('journal/task-1.md')).content).toBe('# keep')
+  })
+
+  it('still uploads a file edited locally after its last sync, even if the cloud deleted it', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.hashes = true
+    for (const name of ['notes/a.md', 'notes/b.md']) await trackedFile(cloud, name, `# ${name}`)
+    await idbSet('meta', 'seeded:onedrive', 1)
+    await cycle(['onedrive'])
+    expect(await idbGet('meta', 'rsum:onedrive:notes/a.md')).toBeTruthy()
+    await saveLocalReplica('notes/a.md', '# edited offline')
+    await enqueue('notes/a.md')
+    cloud.files.delete('notes/a.md')
+    await cycle(['onedrive'])
+    expect(cloud.files.get('notes/a.md')).toBe('# edited offline')
+  })
+
+  it('never creates a legacy alternate board in a cloud that lacks it', async () => {
+    const cloud = clouds.get('onedrive')
+    await saveLocalReplica('planner-devbox.md', '# fork')
+    await enqueue('planner-devbox.md')
+    await cycle(['onedrive'])
+    expect(cloud.files.has('planner-devbox.md')).toBe(false)
+  })
+})
+
+describe('idle sync does no backup work (#789)', () => {
+  it('does not rewrite board sidecars or files when nothing changed', async () => {
+    const cloud = clouds.get('onedrive')
+    await saveLocalReplica(PATH, fullBoard, { importing: true })
+    await saveLocalReplica('journal/task-1.md', '# journal', { importing: true })
+    await enqueue(PATH)
+    await enqueue('journal/task-1.md')
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).state).toBe('synced')
+    cloud.writes.length = 0
+    for (let i = 0; i < 3; i++) {
+      vi.setSystemTime(Date.now() + 3_600_000)
+      await cycle(['onedrive'])
+    }
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+  })
+})
+
+describe('remote change probe (#789)', () => {
+  async function connected(cloud) {
+    cloud.log = []
+    cloud.hashes = true
+    for (const name of ['journal/task-1.md', 'journal/task-2.md']) {
+      cloud.files.set(name, `# ${name}`)
+    }
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).state).toBe('synced')
+    cloud.lists = 0
+    cloud.reads.length = 0
+    cloud.writes.length = 0
+  }
+  const external = (cloud, name, content) => {
+    if (content == null) { cloud.files.delete(name); cloud.log.push(`${name.split('/').pop()}|deleted`) }
+    else { cloud.files.set(name, content); cloud.mtimes = new Map([...(cloud.mtimes || []), [name, Date.now()]]); cloud.log.push(`${name.split('/').pop()}|${Date.now()}`) }
+  }
+
+  it('does no listing, download or upload on idle, reload or open cycles', async () => {
+    const cloud = clouds.get('onedrive')
+    await connected(cloud)
+    statuses.length = 0
+    for (let i = 0; i < 5; i++) await cycle(['onedrive'])
+    expect(statuses.filter(status => status.state === 'syncing')).toEqual([])
+    expect(cloud.lists).toBe(0)
+    expect(cloud.reads).toEqual([])
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+  })
+
+  it("does not mistake this device's own upload for a remote change", async () => {
+    const cloud = clouds.get('onedrive')
+    await connected(cloud)
+    await saveLocalReplica('journal/task-1.md', '# edited here')
+    await enqueue('journal/task-1.md')
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual(['journal/task-1.md'])
+    await cycle(['onedrive'])
+    expect(cloud.lists).toBe(0)
+  })
+
+  it('lists and pulls when another device edits or deletes a file', async () => {
+    const cloud = clouds.get('onedrive')
+    await connected(cloud)
+    vi.setSystemTime(Date.now() + 1000)
+    external(cloud, 'journal/task-1.md', '# from the laptop')
+    await cycle(['onedrive'])
+    expect(cloud.lists).toBe(1)
+    expect((await readLocalSnapshot('journal/task-1.md')).content).toBe('# from the laptop')
+    external(cloud, 'journal/task-2.md', null)
+    await cycle(['onedrive'])
+    expect((await readLocalSnapshot('journal/task-2.md')).content).toBeNull()
+    await cycle(['onedrive'])
+    expect(cloud.lists).toBe(2)
+  })
+
+  it('records why each cycle listed or skipped, for production diagnosis', async () => {
+    const cloud = clouds.get('onedrive')
+    await connected(cloud)
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'unchanged', worker: 'sync-3', uploaded: 0, downloaded: 0 })
+    cloud.expireDelta = true
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'full', files: 2 })
+    expect(statuses.at(-1).providers.onedrive.lastCheck.why).toContain('delta refused')
+    const log = await idbGet('meta', 'cycle-log:onedrive')
+    expect(log.map(entry => entry.mode).slice(-2)).toEqual(['unchanged', 'full'])
+  })
+
+  it('falls back to a full listing when the change link expires or the manifest is stale', async () => {
+    const cloud = clouds.get('onedrive')
+    await connected(cloud)
+    cloud.expireDelta = true
+    await cycle(['onedrive'])
+    expect(cloud.lists).toBe(1)
+    cloud.expireDelta = false
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+    expect(cloud.lists).toBe(2)
+    vi.setSystemTime(Date.now() + 7 * 3600_000)
+    await cycle(['onedrive'])
+    expect(cloud.lists).toBe(3)
+  })
+})
+
+describe('client version fence (#875)', () => {
+  it('a client below the cloud\'s minimum sync level uploads nothing and says to reload', async () => {
+    const cloud = clouds.get('onedrive')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    cloud.files.set('planner.md.sync.json', JSON.stringify({ version: 1, minClient: 99, updatedAt: 1, entries: {} }))
+    await saveLocalReplica('planner-rave.md', '# fork')
+    await saveLocalReplica('journal/task-1.md', '# journal')
+    await enqueue('planner-rave.md')
+    await enqueue('journal/task-1.md')
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1).providers.onedrive).toMatchObject({ state: 'error' })
+    expect(statuses.at(-1).providers.onedrive.error).toContain('Reload Planner')
+    log.mockRestore()
+  })
+
+  it('stamps its own level on the board sidecar it writes', async () => {
+    const cloud = clouds.get('onedrive')
+    await saveLocalReplica(PATH, fullBoard, { importing: true })
+    await enqueue(PATH)
+    await cycle(['onedrive'])
+    expect(JSON.parse(cloud.files.get('planner.md.sync.json')).minClient).toBe(2)
   })
 })

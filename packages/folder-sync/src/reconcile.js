@@ -293,6 +293,14 @@ export function isValidRemotePath(name) {
   return true
 }
 
+// Tool output (`.playwright-mcp/`, `.git/`, editor folders) lands in the planner
+// folder but is not planner data. Syncing it cost a recursive listing and a
+// download per log file on every device (#789), so dot-prefixed path segments
+// are outside sync entirely: never listed, pulled, pushed or deleted.
+export function isSyncedPath(name) {
+  return isValidRemotePath(name) && !name.split('/').some(seg => seg.startsWith('.'))
+}
+
 export function mtimeKeysForProvider(keys, providerId) {
   const prefix = `mtime:${providerId}:`
   const out = []
@@ -317,6 +325,7 @@ export function syncStateKeysForProvider(keys, providerId) {
   for (const k of keys || []) {
     if (typeof k === 'string' && k.startsWith(sumPrefix)) out.push(k)
     if (k === pendingKey(providerId) || k === seededKey(providerId)) out.push(k)
+    if ([`manifest:${providerId}`, `backoff:${providerId}`, `stuck:${providerId}`, `last-success:${providerId}`, `cycle-log:${providerId}`].includes(k)) out.push(k)
   }
   return out
 }

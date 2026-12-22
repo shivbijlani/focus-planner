@@ -63,7 +63,34 @@ describe('syncStatusEqual', () => {
     } }
     const status = getSyncStatus()
     expect(status.aggregate).toBe(TARGET_STATUS.RECONNECT_NEEDED)
-    expect(status.folders['browser-storage'].targets.onedrive.message).toBe('141 file(s) pending')
+    expect(status.folders['browser-storage'].targets.onedrive.message).toBe('')
+    expect(status.folders['browser-storage'].targets.onedrive.detail).toBe('141 file(s) waiting')
+  })
+  it('describes the last check so production can show whether the delta probe worked (#789)', () => {
+    const at = new Date(2026, 11, 22, 15, 5).getTime()
+    engineStatus.current = { state: 'synced', providers: {
+      onedrive: { connected: true, state: 'synced', pending: 0, lastCheck: { at, ms: 420, mode: 'unchanged', probe: { ok: true, status: 200, items: 0, ms: 380 }, uploaded: 0, downloaded: 0, worker: 'sync-3' } },
+    } }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toMatch(/^Last check 3:05.*: 0\.4 s · delta 200 \(0 items, 380 ms\) · no remote changes, listing skipped · ↑0 ↓0 · sync-3$/)
+    engineStatus.current.providers.onedrive.lastCheck = { at, ms: 9100, mode: 'full', why: 'delta refused: invalidRequest', probe: { ok: false, status: 400, error: 'invalidRequest' }, files: 1212, listMs: 8000, uploaded: 1, downloaded: 0, worker: 'sync-3' }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toContain('delta failed: invalidRequest · full listing of 1212 files in 8.0 s (delta refused: invalidRequest) · ↑1 ↓0')
+  })
+  it('shows live progress, the next retry, and the last complete backup (#789)', () => {
+    const lastSuccess = new Date(2026, 11, 22, 14, 5).getTime()
+    engineStatus.current = { state: 'syncing', progress: { provider: 'onedrive', phase: 'downloading', done: 12, total: 40 }, providers: {
+      onedrive: { connected: true, state: 'syncing', pending: 3, lastSuccess },
+    } }
+    let status = getSyncStatus()
+    expect(status.folders['browser-storage'].targets.onedrive.detail).toMatch(/^Downloading 12 of 40 · last backed up 2:05/)
+    expect(status.detail).toBe(status.folders['browser-storage'].targets.onedrive.detail)
+    engineStatus.current = { state: 'error', providers: {
+      onedrive: { connected: true, state: 'error', error: '1 file(s) could not be backed up: journal/x.md (OneDrive write failed: 400)', pending: 1, retryAt: Date.now() + 60_000, lastSuccess },
+    } }
+    status = getSyncStatus()
+    expect(status.folders['browser-storage'].targets.onedrive.message).toContain('journal/x.md')
+    expect(status.folders['browser-storage'].targets.onedrive.detail).toMatch(/^1 file\(s\) waiting · retrying at .* · last backed up 2:05/)
   })
   it('surfaces local replica failures rather than showing idle connected targets as backed up', () => {
     engineStatus.current = {

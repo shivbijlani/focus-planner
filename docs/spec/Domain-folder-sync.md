@@ -110,6 +110,45 @@ large backup can be restored across worker events instead of relying on one
 unbounded download cycle. A budget-limited pull skips deletion reconciliation
 until a complete pass and continues to report syncing.
 
+## Incremental backup (#789)
+
+A normal open, reload, focus or idle cycle does no full scan. It pushes the
+dirty queue and asks the cloud whether anything changed. OneDrive answers
+through its delta feed, using a link saved from the previous complete pass.
+If nothing changed except this device's own last writes, matched by name and
+exact modified time, the stored manifest of the last full listing stands in
+for the listing. Such a cycle downloads nothing, reconciles no deletions, and
+does not switch the UI to "Backing up". A full listing runs on first connect,
+after reset or a provider switch (no manifest), when the manifest is corrupt
+or older than 6 hours, when the link expires, after an incomplete or partly
+failed pass, or when the probe reports a change. Google Drive has no probe
+yet, so it lists every cycle.
+
+The listing carries each file's content hash (OneDrive quickXorHash, or SHA-1
+or SHA-256 where reported). An upload or download is skipped when the hash
+matches the local bytes. Hash matches also backfill the checksums that older
+builds never stored. Folders are listed six at a time and downloads run six
+at a time. Path segments starting with `.` (tool output such as
+`.playwright-mcp/`) are outside sync: never listed, pulled, pushed or deleted.
+Board sidecars are uploaded only when their entries change.
+
+A cloud error that concerns the cloud rather than one file (auth, 429,
+5xx, timeout or network) ends that provider's cycle. The provider then backs
+off, honouring Retry-After or doubling from 5 seconds up to 5 minutes, and
+"Sync now" bypasses the wait. A 4xx error about one file moves that file to the
+back of the list so the rest still back up. After three failures the file is
+reported by name as stuck. Status shows live progress ("Uploading 12 of 40"),
+files waiting, the next retry, and the time of the last complete backup.
+
+A queued file that was synced before and has since disappeared from the cloud
+was deleted there after it was queued. It is not re-uploaded unless its local
+bytes differ from the checksum of the last sync. Legacy alternate boards are
+never created in a cloud that lacks them. Board sidecars carry `minClient`, the
+sync level of the client that wrote them. A client below that level refuses to
+sync and asks the user to reload. Raising the level therefore fences off
+earlier builds, starting with this one. Builds older than the fence never read
+it and stop only when their window reloads.
+
 ## Browser reset and cleanup
 
 The sidebar shows the canonical board, a Journal folder, the completed archive,

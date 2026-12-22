@@ -152,6 +152,42 @@ function mapTargetStatus(p, overall) {
   return p.state === 'synced' ? TARGET_STATUS.SYNCED : TARGET_STATUS.PENDING
 }
 
+const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
+// Neutral progress text for a target, separate from `message` (errors only):
+// what the current cycle is doing, what is left, when it retries, and when it
+// last finished a complete backup (#789).
+function targetDetail(p, s, id) {
+  if (!p?.connected) return ''
+  const parts = []
+  const progress = s?.state === 'syncing' && s?.progress?.provider === id ? s.progress : null
+  if (progress?.phase === 'listing') parts.push('Checking for changes')
+  else if (progress?.total) {
+    parts.push(`${progress.phase === 'downloading' ? 'Downloading' : 'Uploading'} ${Math.min(progress.done, progress.total)} of ${progress.total}`)
+  } else if (p.pending > 0) parts.push(`${p.pending} file(s) waiting`)
+  if (p.retryAt && p.retryAt > Date.now()) parts.push(`retrying at ${clock(p.retryAt)}`)
+  if (p.lastSuccess) parts.push(`last backed up ${clock(p.lastSuccess)}`)
+  const text = parts.join(' · ')
+  return text && text[0].toUpperCase() + text.slice(1)
+}
+
+// One line describing the last sync check, for verifying production behaviour:
+// whether the cloud change probe worked, or why a full listing ran (#789).
+export function describeCheck(c) {
+  if (!c) return ''
+  const secs = `${(c.ms / 1000).toFixed(1)} s`
+  const probe = c.probe
+    ? (c.probe.ok ? `delta ${c.probe.status} (${c.probe.items} item${c.probe.items === 1 ? '' : 's'}, ${c.probe.ms} ms)` : `delta failed: ${c.probe.error || c.probe.status}`)
+    : 'no delta'
+  const what = c.mode === 'unchanged'
+    ? 'no remote changes, listing skipped'
+    : c.mode === 'full'
+      ? `full listing of ${c.files ?? '?'} files in ${((c.listMs || 0) / 1000).toFixed(1)} s (${c.why || 'first pass'})`
+      : c.why || c.mode
+  const moved = `↑${(c.uploaded || 0) + (c.deleted || 0)} ↓${c.downloaded || 0}`
+  return `Last check ${clock(c.at)}: ${secs} · ${probe} · ${what} · ${moved} · ${c.worker || 'old worker'}`
+}
+
 function mapEngineStatus(s) {
   const provStates = s?.providers || {}
   const targets = {}
@@ -159,7 +195,9 @@ function mapEngineStatus(s) {
     const p = provStates[id]
     targets[id] = {
       status: mapTargetStatus(p, s?.state),
-      message: p?.error || s?.error || (p?.pending > 0 ? `${p.pending} file(s) pending` : ''),
+      message: p?.error || s?.error || '',
+      detail: targetDetail(p, s, id),
+      check: describeCheck(p?.lastCheck),
     }
   }
   const statuses = Object.values(targets).map(t => t.status)
@@ -175,7 +213,8 @@ function mapEngineStatus(s) {
   } else if (statuses.includes(TARGET_STATUS.SYNCED)) {
     aggregate = TARGET_STATUS.SYNCED
   }
-  return { aggregate, folders: { [LOCAL_FOLDER_ID]: { targets } } }
+  const detail = Object.values(targets).map(t => t.detail).find(Boolean) || ''
+  return { aggregate, detail, folders: { [LOCAL_FOLDER_ID]: { targets } } }
 }
 
 export function setActiveProvider(p) { _provider = p }
@@ -203,6 +242,7 @@ export function syncStatusEqual(a, b) {
   if (a === b) return true
   if (!a || !b) return false
   if (a.aggregate !== b.aggregate) return false
+  if ((a.detail || '') !== (b.detail || '')) return false
   const fa = a.folders || {}
   const fb = b.folders || {}
   const folderIds = new Set([...Object.keys(fa), ...Object.keys(fb)])
@@ -213,6 +253,8 @@ export function syncStatusEqual(a, b) {
     for (const tid of targetIds) {
       if ((ta[tid]?.status || '') !== (tb[tid]?.status || '')) return false
       if ((ta[tid]?.message || '') !== (tb[tid]?.message || '')) return false
+      if ((ta[tid]?.detail || '') !== (tb[tid]?.detail || '')) return false
+      if ((ta[tid]?.check || '') !== (tb[tid]?.check || '')) return false
     }
   }
   return true

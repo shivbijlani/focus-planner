@@ -22,6 +22,8 @@ import {
   findAliveWithoutRecord,
   serializeSidecar,
   parseSidecar,
+  assertSidecarClient,
+  SYNC_CLIENT_LEVEL,
 } from './merge.js'
 import { FRAME_ID } from './codecs/mdTable.js'
 import { diag, isDiagEnabled } from '../../diagnostics/src/index.js'
@@ -192,6 +194,23 @@ function fromCollection(codec, mergedRecords) {
  * @param {number} [args.now]
  * @returns {Promise<{changedLocal:boolean, changedRemote:boolean, content:string}>}
  */
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]))
+  }
+  return value
+}
+
+function sameSidecarEntries(raw, meta) {
+  if (!raw) return false
+  try {
+    const parsed = JSON.parse(raw)
+    if (Number(parsed.minClient) !== SYNC_CLIENT_LEVEL) return false
+    return JSON.stringify(canonical(parsed.entries)) === JSON.stringify(canonical(meta))
+  } catch { return false }
+}
+
 export async function reconcileRecordsFile({ path, codec, local, remote, now = Date.now(), inferLocalDeletes = true }) {
   const scPath = sidecarPath(path)
   const [localContent, remoteContent, localSidecar, remoteSidecar] = await Promise.all([
@@ -203,6 +222,7 @@ export async function reconcileRecordsFile({ path, codec, local, remote, now = D
 
   const localRecords = toCollection(codec, localContent)
   const remoteRecords = toCollection(codec, remoteContent)
+  assertSidecarClient(remoteSidecar)
   const localMeta = parseSidecar(localSidecar, { strict: true })
   const remoteMeta = parseSidecar(remoteSidecar, { strict: true })
   logSidecarRead(path, localSidecar, remoteSidecar, localMeta, remoteMeta)
@@ -317,7 +337,10 @@ export async function reconcileRecordsFile({ path, codec, local, remote, now = D
     await remote.writeContent(path, mergedContent)
     await remote.writeSidecar(scPath, mergedSidecar)
     logSidecarWrite('remote', path, scPath, true, mergedSidecar, merged.meta)
-  } else {
+  } else if (!sameSidecarEntries(remoteSidecar, merged.meta)) {
+    // Converge metadata only when it differs. Rewriting an identical sidecar
+    // (new updatedAt) uploaded two files on every idle cycle and kept backup
+    // looking busy (#789).
     await remote.writeSidecar(scPath, mergedSidecar)
     logSidecarWrite('remote', path, scPath, false, mergedSidecar, merged.meta)
   }
