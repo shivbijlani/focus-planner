@@ -1,6 +1,11 @@
 import { test, expect } from '@playwright/test'
 import { openPlanner, writeFile, readFile, waitForBoard, listFiles, seedPlan, planWith } from './helpers.js'
 
+async function openSupport(page) {
+  await page.goto('/?support')
+  await waitForBoard(page)
+}
+
 async function settings(page) {
   await page.getByRole('button', { name: /Settings/ }).first().click()
   return page.locator('.settings-dialog')
@@ -33,10 +38,22 @@ test('default sidebar prioritizes the board, active journals and Docs without di
   for (const name of alternates) await expect(sidebar.getByTitle(name, { exact: true })).toHaveCount(0)
   await expect(sidebar.getByRole('button', { name: /Career/ })).toHaveCount(0)
 
+  const completedJournals = sidebar.getByRole('button', { name: /Completed journals 1$/ })
+  await completedJournals.click()
+  await sidebar.getByRole('button', { name: /task-42\.md/ }).click()
+  await expect(page.getByText('Archived journal')).toBeVisible()
+
+  const normalSettings = await settings(page)
+  await expect(normalSettings).not.toContainText('Clean up')
+  await expect(normalSettings.getByLabel('Show technical files in the sidebar')).toHaveCount(0)
+  await normalSettings.locator('.settings-dialog-close').click()
+
+  await openSupport(page)
   const dialog = await settings(page)
   await dialog.getByLabel('Show technical files in the sidebar').check()
   await dialog.locator('.settings-dialog-close').click()
   for (const name of alternates) await expect(sidebar.getByTitle(name, { exact: true })).toBeVisible()
+  await journal.click()
   await expect(sidebar.getByRole('button', { name: /task-42\.md/ })).toBeVisible()
   await sidebar.getByTitle('planner-rave.md', { exact: true }).click()
   await expect(page.getByText('Read-only alternate board')).toBeVisible()
@@ -47,14 +64,13 @@ test('default sidebar prioritizes the board, active journals and Docs without di
   await expect(page).toHaveURL(/\/docs\.html$/)
 })
 
-test('sidebar clutter toggle is reversible and cleanup requires a recovery download and confirmation', async ({ page }) => {
+test('support route: sidebar clutter toggle is reversible and cleanup requires a recovery download and confirmation', async ({ page }) => {
   await openPlanner(page)
   await writeFile(page, '.playwright-mcp/snapshot.md', '# Tool output')
   await writeFile(page, 'planner.md.bak-123', '# Old plan')
   await writeFile(page, 'journal/task-1.md', '# Keep this journal')
   await writeFile(page, 'sync-conflicts/journal/task-1.md.123.md', '# Keep this recovered version')
-  await page.reload()
-  await waitForBoard(page)
+  await openSupport(page)
   await expect(page.locator('.sidebar-file-tree')).not.toContainText('.playwright-mcp')
   const dialog = await settings(page)
   await dialog.getByLabel('Show technical files in the sidebar').check()
@@ -81,7 +97,7 @@ test('sidebar clutter toggle is reversible and cleanup requires a recovery downl
   page.once('dialog', dialog => dialog.accept())
   await remove.click()
   await expect.poll(() => readFile(page, '.playwright-mcp/snapshot.md')).toBeNull()
-  expect(await readFile(page, 'planner.md.bak-123')).toBeNull()
+  await expect.poll(() => readFile(page, 'planner.md.bak-123')).toBeNull()
   expect(await readFile(page, 'journal/task-1.md')).toBe('# Keep this journal')
   expect(await readFile(page, 'sync-conflicts/journal/task-1.md.123.md')).toBe('# Keep this recovered version')
 })
@@ -89,6 +105,7 @@ test('sidebar clutter toggle is reversible and cleanup requires a recovery downl
 test('reset refuses other tabs, then clears browser files and sign-in state without remote deletion', async ({ page, context }) => {
   await openPlanner(page)
   await writeFile(page, 'journal/task-1.md', '# Unsynced journal')
+  await openSupport(page)
   const other = await context.newPage()
   await openPlanner(other)
   const dialog = await settings(page)
@@ -141,6 +158,7 @@ test('reset refuses other tabs, then clears browser files and sign-in state with
 test('reset works when legacy files have filled the real browser localStorage quota', async ({ page }) => {
   await openPlanner(page)
   await writeFile(page, 'journal/task-9.md', '# Local journal')
+  await openSupport(page)
   const dialog = await settings(page)
   const error = await page.evaluate(() => {
     const key = 'fp-file:legacy.md'

@@ -2,9 +2,15 @@ import { PLAN_FILE, COMPLETED_FILE } from './config/branding.js'
 import { cleanupCategory } from './storage/fileCleanup.js'
 
 const JOURNAL_DIR = 'journal'
+export const COMPLETED_JOURNALS_PATH = `${JOURNAL_DIR}/.completed-journals`
 const TASK_DOCUMENT_RE = /^task-(\d+)(?:-[^/]+)?\.md$/i
 
-/** Curate the sidebar from file metadata, without opening any journals. */
+/**
+ * Curate the sidebar from file metadata, without opening any journals:
+ * planner.md, a Journal folder with active-task journals (Today and Deferred)
+ * plus a collapsed "Completed journals" group for the rest, and
+ * planner-completed.md. Alternate boards and other files are not listed.
+ */
 export function filterPlannerTree(items, activeTaskIds) {
   const root = items || []
   const board = root.find(item => item.type === 'file' && item.path === PLAN_FILE)
@@ -12,14 +18,18 @@ export function filterPlannerTree(items, activeTaskIds) {
   const journal = root.find(item => item.type === 'directory' && item.path === JOURNAL_DIR)
   const out = board ? [board] : []
   if (journal) {
-    const children = (journal.children || []).filter(item => {
-      if (item.type !== 'file') return false
+    const active = []
+    const past = []
+    for (const item of journal.children || []) {
+      if (item.type !== 'file' || cleanupCategory(item.path) !== null) continue
       const match = TASK_DOCUMENT_RE.exec(item.name)
-      return match && activeTaskIds.has(match[1]) && cleanupCategory(item.path) === null
-    })
-    if (children.length) {
-      out.push({ ...journal, children })
+      if (!match) continue
+      ;(activeTaskIds.has(match[1]) ? active : past).push(item)
     }
+    const children = past.length
+      ? [...active, { name: 'Completed journals', type: 'directory', path: COMPLETED_JOURNALS_PATH, children: past }]
+      : active
+    if (children.length) out.push({ ...journal, children })
   }
   if (completed) out.push(completed)
   return out
@@ -28,8 +38,8 @@ export function filterPlannerTree(items, activeTaskIds) {
 export const DOCS_DIR = 'docs'
 
 /**
- * The top-level `docs/` folder belongs to the Docs app, even when the planner
- * sidebar shows technical files. Apply to the active provider's tree.
+ * The top-level `docs/` folder belongs to the Docs app, even in the support
+ * view that lists every file. Apply to the active provider's tree.
  */
 export function hideDocsFolder(items) {
   if (!Array.isArray(items)) return items

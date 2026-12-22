@@ -108,11 +108,17 @@ until a complete pass and continues to report syncing.
 
 ## Browser reset and cleanup
 
-By default the sidebar shows the canonical board and completed archive, existing
-journals and supporting documents for tasks on the active board (Today and
-Deferred), and a link to Docs. The journal list uses filenames, not journal
-contents. Past journals and other files are still reachable via Settings >
-**Clean up & reset** > **Show technical files**. Journal links still work.
+The sidebar shows the canonical board, a Journal folder, the completed archive,
+and a link to Docs. Journal lists the journals and supporting documents for
+tasks on the active board (Today and Deferred). Other task journals are in a
+collapsed **Completed journals** group. The list uses filenames only; a journal
+is read when opened. Journal links still work. Users are not expected to clean
+up files: alternate boards are not created, remote deletions propagate, and
+unchanged files are not re-uploaded.
+
+Recovery tools are not part of normal Settings. Opening the app with `?support`
+adds **Clean up & reset** to Settings, with **Show technical files**, cleanup
+candidates, and **Reset & sign out**.
 
 Root `planner-*.md` files other than `planner-completed.md` are legacy alternate
 boards, not additional task boards. The Planner editor can open them read-only
@@ -129,7 +135,7 @@ Conflict copies, Docs, metadata, and live task journals are not bulk-cleanup
 candidates. A backup copy can contain unique edits, so naming is a review aid,
 not proof that its contents are redundant.
 
-**Reset & sign out** is a button in Settings with one short confirmation about
+**Reset & sign out** is a support-route Settings button with one short confirmation about
 losing local-only data and keeping cloud backups. After confirmation, a lightweight
 reset runner replaces the active app engine and shows progress, not another form
 or checklist. The sync worker refuses

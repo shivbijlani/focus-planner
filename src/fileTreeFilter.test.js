@@ -29,20 +29,25 @@ const sampleTree = [
 ]
 
 describe('filterPlannerTree', () => {
-  it('curates the root and lists only documents for tasks on the canonical board', () => {
+  it('lists active task documents first and groups the rest under Completed journals', () => {
     const active = new Set(['17', '23'])
     const visible = filterPlannerTree(sampleTree, active)
     expect(visible.map(item => item.path)).toEqual(['planner.md', 'journal', 'planner-completed.md'])
     expect(visible[1].children.map(item => item.path)).toEqual([
-      'journal/task-17.md', 'journal/task-17-report.md', 'journal/task-23.md',
+      'journal/task-17.md', 'journal/task-17-report.md', 'journal/task-23.md', 'journal/.completed-journals',
     ])
-    expect(journal.children).toContainEqual(file('journal/task-42.md'))
+    expect(visible[1].children.at(-1)).toMatchObject({ name: 'Completed journals', type: 'directory' })
+    expect(visible[1].children.at(-1).children.map(item => item.path)).toEqual([
+      'journal/task-42.md', 'journal/task-42-briefing.md',
+    ])
   })
 
-  it('omits the journal folder if there are no active journals or supporting documents', () => {
-    expect(filterPlannerTree(sampleTree, new Set(['9'])).map(item => item.path)).toEqual([
-      'planner.md', 'planner-completed.md',
-    ])
+  it('keeps past journals reachable when no task is active and omits an empty journal folder', () => {
+    const visible = filterPlannerTree(sampleTree, new Set(['9']))
+    expect(visible.map(item => item.path)).toEqual(['planner.md', 'journal', 'planner-completed.md'])
+    expect(visible[1].children.map(item => item.path)).toEqual(['journal/.completed-journals'])
+    expect(filterPlannerTree([file('planner.md'), directory('journal', [file('journal/README.md')])], new Set()))
+      .toEqual([file('planner.md')])
     expect(filterPlannerTree(undefined, new Set())).toEqual([])
   })
 })

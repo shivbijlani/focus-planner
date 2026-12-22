@@ -5,7 +5,7 @@ import { enqueue, peekAll, dequeue, has as isQueued } from './queue.js'
 import { getTokens } from './auth/tokenStore.js'
 import { idbGet, idbSet, idbKeys, idbDel } from './idb.js'
 import { reconcileRecordsFile, isSidecarPath } from './records.js'
-import { filesToDeleteLocally, planPlainPush, planRemoteRepairSeed, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
+import { filesToDeleteLocally, planPlainPush, planRemoteRepairSeed, remoteSumKey, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
 import { oneDriveProvider } from './providers/oneDrive.js'
 import { googleDriveProvider } from './providers/googleDrive.js'
 import { mockProvider } from './providers/mock.js'
@@ -225,9 +225,15 @@ async function pushProvider(provider) {
       await clearRemoteMtime(provider.id, name)
       remoteNames.delete(name)
     } else if (action === 'write') {
-      const res = await provider.writeRemote(provider, name, localContent)
-      await setRemoteMtime(provider.id, name, res.mtime)
-      remoteNames.add(name)
+      // A just-pulled or unchanged file is re-queued for the other targets; do
+      // not upload identical bytes back to a remote that already has them.
+      const sum = await contentSum(localContent)
+      if (!(tracked && remoteNames.has(name) && sum === await getRemoteSum(provider.id, name))) {
+        const res = await provider.writeRemote(provider, name, localContent)
+        await setRemoteMtime(provider.id, name, res.mtime)
+        await setRemoteSum(provider.id, name, sum)
+        remoteNames.add(name)
+      }
     }
     // action === 'skip': first contact with pre-existing remote data — leave the
     // cloud copy intact; the pull step below downloads it (cloud wins).
@@ -294,6 +300,7 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
         await notifyLocalChange(item.name)
       }
       await setRemoteMtime(provider.id, item.name, item.mtime)
+      await setRemoteSum(provider.id, item.name, await contentSum(remoteContent))
     }
   }
 
@@ -425,6 +432,17 @@ async function setRemoteMtime(providerId, name, mtime) {
 }
 async function clearRemoteMtime(providerId, name) {
   await idbDel(META_STORE, `mtime:${providerId}:${name}`)
+  await idbDel(META_STORE, remoteSumKey(providerId, name))
+}
+async function contentSum(content) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+async function getRemoteSum(providerId, name) {
+  return (await idbGet(META_STORE, remoteSumKey(providerId, name))) || null
+}
+async function setRemoteSum(providerId, name, sum) {
+  await idbSet(META_STORE, remoteSumKey(providerId, name), sum)
 }
 
 // Names of files we've previously synced with a provider (have a stored remote

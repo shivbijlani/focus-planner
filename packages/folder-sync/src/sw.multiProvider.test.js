@@ -314,6 +314,21 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     for (const name of kept) expect((await readLocalSnapshot(name)).content).toBe(`# ${name}`)
   })
 
+  it('drains pulled files without uploading identical copies back to the same cloud', async () => {
+    const cloud = clouds.get('onedrive')
+    for (let i = 1; i <= 5; i++) cloud.files.set(`journal/task-${i}.md`, `# Journal ${i}`)
+    await cycle(['onedrive'])
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+
+    await saveLocalReplica('journal/task-1.md', '# Journal 1 edited')
+    await enqueue('journal/task-1.md')
+    await cycle(['onedrive'])
+    expect(cloud.writes).toEqual(['journal/task-1.md'])
+    expect(cloud.files.get('journal/task-1.md')).toBe('# Journal 1 edited')
+  })
+
   it('does not copy a file deleted from one cloud back into it from the cached replica', async () => {
     const onedrive = clouds.get('onedrive')
     for (const name of ['journal/task-1.md', 'planner-rave.md']) {

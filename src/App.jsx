@@ -49,7 +49,7 @@ import LaneChip from './LaneChip.jsx'
 import LanesSettingsSection, { LanePicker } from './LanesSettings.jsx'
 import { LanesBoardContext, useLanes } from './useLanes.js'
 import { canonicalTaskId, laneView, readLaneBoard, resolveTaskLane } from './lanes/lanes.js'
-import { hideDocsFolder, hideAgentMetadataFolder, filterPlannerTree } from './fileTreeFilter.js'
+import { hideDocsFolder, hideAgentMetadataFolder, filterPlannerTree, COMPLETED_JOURNALS_PATH } from './fileTreeFilter.js'
 import StorageMaintenance from './StorageMaintenance.jsx'
 import { journalFilePresentation } from './fileTreePresentation.js'
 import { useTaskBriefing } from './taskBriefing.js'
@@ -842,8 +842,13 @@ function AddTaskDialog({ section, onClose, onAdd, taskLookup, activeTaskIds }) {
 // truncation immediately visible at a glance instead of silently short.
 function countTreeFiles(item) {
   if (item.type === 'file') return 1
-  return (item.children || []).reduce((sum, child) => sum + countTreeFiles(child), 0)
+  // The Journal count is the active journals; the completed group counts itself.
+  return (item.children || []).reduce((sum, child) =>
+    child.path === COMPLETED_JOURNALS_PATH ? sum : sum + countTreeFiles(child), 0)
 }
+
+// Recovery tools (every file, cleanup, reset) are a support route, not Settings.
+const SUPPORT_MODE = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('support')
 
 function FileTree({ items, onSelect, selectedPath }) {
   // Track which folders are open. All folders start collapsed; clicking a
@@ -5031,7 +5036,6 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
               </div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.message && <div className="storage-footer-error">{oneDrive.message}</div>}
               <div className="storage-footer-note">
-                Backups include hidden files, including any existing alternate boards.{' '}
                 You can keep using {APP_NAME} without signing in. If you edit offline, backup resumes when you reconnect.
               </div>
               </div>
@@ -5124,7 +5128,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
               </div>
             </div>
 
-            <StorageMaintenance showClutter={showClutter} onShowClutter={onShowClutter} onDataChanged={onDataChanged} />
+            {SUPPORT_MODE && <StorageMaintenance showClutter={showClutter} onShowClutter={onShowClutter} onDataChanged={onDataChanged} />}
             {error && <div className="storage-footer-error">⚠️ {error}</div>}
           </div>
         </div>,
@@ -5139,7 +5143,7 @@ function App() {
   // 'loading' | 'pick-storage' | 'ready'
   const [appState, setAppState] = useState('loading')
   const [{ files, board }, setSidebarData] = useState({ files: [], board: '' })
-  const [showClutter, setShowClutter] = useState(() => localStorage.getItem('fp-show-technical-files') === '1')
+  const [showClutter, setShowClutter] = useState(() => SUPPORT_MODE && localStorage.getItem('fp-show-technical-files') === '1')
   const changeShowClutter = value => {
     try {
       localStorage.setItem('fp-show-technical-files', value ? '1' : '0')

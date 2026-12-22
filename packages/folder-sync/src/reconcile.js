@@ -305,13 +305,17 @@ export function mtimeKeysForProvider(keys, providerId) {
 // Per-provider sync bookkeeping in the 'meta' store: the names a provider still
 // has to push, and whether its first-contact seed has been planned.
 export const pendingKey = (providerId) => `pending:${providerId}`
+// SHA-256 of the content last known to be on a provider, to skip identical uploads.
+export const remoteSumKey = (providerId, name) => `rsum:${providerId}:${name}`
 export const seededKey = (providerId) => `seeded:${providerId}`
 
 // All per-provider sync-state keys (tracked remote mtimes, pending pushes, seed
 // marker). Cleared on disconnect so a reconnect starts from a clean slate.
 export function syncStateKeysForProvider(keys, providerId) {
   const out = mtimeKeysForProvider(keys, providerId)
+  const sumPrefix = remoteSumKey(providerId, '')
   for (const k of keys || []) {
+    if (typeof k === 'string' && k.startsWith(sumPrefix)) out.push(k)
     if (k === pendingKey(providerId) || k === seededKey(providerId)) out.push(k)
   }
   return out
