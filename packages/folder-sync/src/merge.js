@@ -30,6 +30,27 @@
 import { diag, isDiagEnabled } from '../../diagnostics/src/index.js'
 
 const SIDECAR_VERSION = 1
+// Sync protocol level of this client. Every board sidecar it writes carries
+// `minClient`, and a client below a sidecar's `minClient` refuses to sync, so
+// a later fix can fence out builds that would otherwise undo it (#875). Bump
+// it when older clients must stop writing.
+export const SYNC_CLIENT_LEVEL = 2
+export class ClientTooOldError extends Error {
+  constructor(required) {
+    super(`This Planner version is out of date for your backup (needs sync level ${required}). Reload Planner to update.`)
+    this.name = 'ClientTooOldError'
+    this.transient = true
+    this.retryAfterMs = 300_000
+  }
+}
+// Throw when a stored sidecar requires a newer client. Parsing alone is not
+// enough: a fenced client must stop before it uploads anything.
+export function assertSidecarClient(raw) {
+  if (!raw) return
+  let required = 0
+  try { required = Number(JSON.parse(raw)?.minClient) || 0 } catch { return }
+  if (required > SYNC_CLIENT_LEVEL) throw new ClientTooOldError(required)
+}
 
 // #371 collapse guard: the minimum number of alive meta rows that must be about
 // to be tombstoned in one pass — while the parsed record set is empty — for us
@@ -452,7 +473,7 @@ export function findAliveWithoutRecord(records = {}, meta = {}) {
 
 /** Serialize per-record meta to the sidecar JSON string stored next to the file. */
 export function serializeSidecar(meta, now = Date.now()) {
-  return JSON.stringify({ version: SIDECAR_VERSION, updatedAt: now, entries: meta })
+  return JSON.stringify({ version: SIDECAR_VERSION, minClient: SYNC_CLIENT_LEVEL, updatedAt: now, entries: meta })
 }
 
 /** Parse a sidecar JSON string back into a meta object. Tolerant of garbage. */

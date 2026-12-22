@@ -4,8 +4,9 @@
 //
 //   SYNC_BENCH=1 npx vitest run packages/folder-sync/src/sync.bench.test.js
 //
-// Latency is simulated at 1/SCALE of real Graph timings. Reported seconds are
-// network time scaled back up plus CPU time measured in a zero-latency pass.
+// Seconds = CPU time measured with zero network latency, plus a network model:
+// each request costs its Graph latency below, with listing and downloads
+// spread across the code's parallel lanes (SYNC_BENCH_LANES).
 import 'fake-indexeddb/auto'
 import { describe, it, vi } from 'vitest'
 import { idbDel, idbKeys } from './idb.js'
@@ -14,9 +15,8 @@ import { enqueue } from './queue.js'
 import { saveLocalReplica } from './localReplica.js'
 
 const APPROOT = 'https://graph.microsoft.com/v1.0/me/drive/special/approot'
-const SCALE = 20
 // Simulated Graph latency in ms: a /children page, a content GET, a PUT, a DELETE.
-const LATENCY = { list: 150, read: 600, write: 500, remove: 300 }
+const LATENCY = { list: 150, delta: 150, read: 600, write: 500, remove: 300 }
 
 function quickXor(bytes) {
   const out = new Uint8Array(20)
@@ -40,23 +40,35 @@ function dataset() {
   for (let i = 1; i <= 150; i++) files.set(`journal/paper/task-${i}.html`, '<p>' + 'x'.repeat(60_000) + '</p>')
   for (let i = 1; i <= 420; i++) files.set(`.playwright-mcp/console-${i}.log`, 'log line\n'.repeat(200))
   for (let i = 1; i <= 60; i++) files.set(`sync-conflicts/journal/task-${i}.md.${i}.md`, `# conflict ${i}`)
+  files.set('planner-rave.md', rows(20))
   for (const d of ['a', 'b', 'c', 'd', 'e']) for (let i = 1; i <= 10; i++) files.set(`docs/${d}/doc-${i}.md`, `# Doc ${d}${i}\n`.repeat(50))
-  for (let i = 1; i <= 50; i++) files.set(i <= 10 ? `Career/note-${i}.md` : `note-${i}.md`, `# Note ${i}`)
+  for (let i = 1; i <= 49; i++) files.set(i <= 10 ? `Career/note-${i}.md` : `note-${i}.md`, `# Note ${i}`)
   return files
 }
 
 function graph(latencyScale) {
-  const store = new Map([...dataset()].map(([name, content]) => [name, { content, mtime: 1_700_000_000_000 }]))
-  const counts = { list: 0, read: 0, write: 0, remove: 0 }
+  const hashOf = content => quickXor(new TextEncoder().encode(content))
+  const store = new Map([...dataset()].map(([name, content]) => [name, { content, mtime: 1_700_000_000_000, hash: hashOf(content) }]))
+  const log = []
+  const touch = (name, rec) => log.push(rec
+    ? { name: name.split('/').pop(), file: {}, lastModifiedDateTime: new Date(rec.mtime).toISOString(), parentReference: { path: `/drive/root:/Apps/Focus Planner/${name.split('/').slice(0, -1).join('/')}` } }
+    : { name: name.split('/').pop(), deleted: {} })
+  const counts = { list: 0, delta: 0, read: 0, write: 0, remove: 0 }
   const wait = kind => { counts[kind]++; const ms = LATENCY[kind] * latencyScale; return ms ? new Promise(r => setTimeout(r, ms)) : null }
   const json = body => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => body })
   const item = (name, rec) => ({
     name: name.split('/').pop(),
     lastModifiedDateTime: new Date(rec.mtime).toISOString(),
-    file: { hashes: { quickXorHash: quickXor(new TextEncoder().encode(rec.content)) } },
+    file: { hashes: { quickXorHash: rec.hash } },
   })
   async function fetch(url, init = {}) {
     const u = decodeURIComponent(String(url))
+    const delta = u.match(/approot\/delta\?token=(\w+)/)
+    if (delta) {
+      await wait('delta')
+      const from = delta[1] === 'latest' ? log.length : Number(delta[1])
+      return json({ value: log.slice(from), '@odata.deltaLink': `${APPROOT}/delta?token=${log.length}` })
+    }
     const children = u.match(/approot(?::\/(.*?):)?\/children\?[^&]*(?:&page=(\d+))?/)
     if (children) {
       await wait('list')
@@ -80,8 +92,9 @@ function graph(latencyScale) {
       const name = content[1]
       if ((init.method || 'GET') === 'PUT') {
         await wait('write')
-        const rec = { content: init.body, mtime: Date.now() }
+        const rec = { content: init.body, mtime: Date.now(), hash: hashOf(init.body) }
         store.set(name, rec)
+        touch(name, rec)
         return json({ lastModifiedDateTime: new Date(rec.mtime).toISOString(), file: item(name, rec).file })
       }
       await wait('read')
@@ -89,10 +102,10 @@ function graph(latencyScale) {
       return rec ? { ok: true, status: 200, text: async () => rec.content } : { ok: false, status: 404 }
     }
     const del = u.match(/approot:\/(.*)$/)
-    if (del && init.method === 'DELETE') { await wait('remove'); store.delete(del[1]); return { ok: true, status: 204 } }
+    if (del && init.method === 'DELETE') { await wait('remove'); store.delete(del[1]); touch(del[1], null); return { ok: true, status: 204 } }
     throw new Error(`unexpected request ${u}`)
   }
-  return { store, counts, fetch }
+  return { store, counts, fetch, touch }
 }
 
 async function freshWorker(fetch) {
@@ -135,27 +148,53 @@ async function runScenarios(latencyScale) {
   const out = {}
   out['cold restore (new browser, 1,212 files)'] = await untilSynced(worker, g.counts)
   out['idle reload (nothing changed)'] = await untilSynced(worker, g.counts)
+  {
+    const runs = []
+    for (let i = 0; i < 5; i++) runs.push(await untilSynced(worker, g.counts))
+    out['open a journal x5 (visibility nudges, nothing changed)'] = {
+      ms: runs.reduce((t, r) => t + r.ms, 0), cycles: 5, state: runs.at(-1).state,
+      requests: Object.fromEntries(Object.keys(g.counts).map(k => [k, runs.reduce((t, r) => t + r.requests[k], 0)])),
+    }
+  }
   await saveLocalReplica('journal/task-1.md', '# Task 1\n\nEdited.\n')
   await enqueue('journal/task-1.md')
   out['one journal edited'] = await untilSynced(worker, g.counts)
-  for (const key of await idbKeys('meta')) if (String(key).startsWith('remotesum:')) await idbDel('meta', key)
+  for (const key of await idbKeys('meta')) if (String(key).startsWith('rsum:')) await idbDel('meta', key)
   for (let i = 2; i <= 301; i++) await enqueue(`journal/task-${i}.md`)
   out['reload re-queues 300 unchanged files (no stored checksums)'] = await untilSynced(worker, g.counts)
-  for (let i = 1; i <= 300; i++) g.store.get(`journal/task-${i}.md`).mtime = Date.now()
+  for (let i = 1; i <= 300; i++) {
+    const rec = g.store.get(`journal/task-${i}.md`)
+    rec.mtime = Date.now()
+    g.touch(`journal/task-${i}.md`, rec)
+  }
   out['cloud touched 300 files without changing them'] = await untilSynced(worker, g.counts)
+  g.store.delete('planner-rave.md')
+  g.touch('planner-rave.md', null)
+  out['another device deletes a file'] = await untilSynced(worker, g.counts)
   vi.unstubAllGlobals()
   return out
 }
 
-describe.runIf(process.env.SYNC_BENCH)('sync benchmark (#789)', () => {
+// Lanes the code under test uses for listing and downloads (this branch: 6;
+// main before #789: 1, it awaited each request in turn).
+const LANES = Number(globalThis.process?.env?.SYNC_BENCH_LANES || 6)
+
+describe.runIf(globalThis.process?.env?.SYNC_BENCH)('sync benchmark (#789)', () => {
   it('measures prod-like sync scenarios', async () => {
     const cpu = await runScenarios(0)
-    const net = await runScenarios(1 / SCALE)
-    const rows = Object.keys(net).map(name => {
-      const seconds = ((net[name].ms - cpu[name].ms) * SCALE + cpu[name].ms) / 1000
-      return { scenario: name, seconds: Number(seconds.toFixed(1)), cycles: net[name].cycles, state: net[name].state, ...net[name].requests }
+    const rows = Object.keys(cpu).map(name => {
+      const r = cpu[name].requests
+      const networkMs = (r.list * LATENCY.list + r.read * LATENCY.read) / LANES +
+        r.delta * LATENCY.delta + r.write * LATENCY.write + r.remove * LATENCY.remove
+      return {
+        scenario: name,
+        seconds: Number(((cpu[name].ms + networkMs) / 1000).toFixed(1)),
+        cpuSeconds: Number((cpu[name].ms / 1000).toFixed(1)),
+        cycles: cpu[name].cycles,
+        state: cpu[name].state,
+        ...r,
+      }
     })
     console.log('SYNC_BENCH ' + JSON.stringify(rows))
-    console.table(rows)
   }, 600_000)
 })

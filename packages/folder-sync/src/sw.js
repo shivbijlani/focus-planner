@@ -7,6 +7,8 @@ import { idbGet, idbSet, idbKeys, idbDel } from './idb.js'
 import { reconcileRecordsFile, isSidecarPath } from './records.js'
 import { filesToDeleteLocally, planPlainPush, planRemoteRepairSeed, remoteSumKey, shouldPullRemote, isMassDeletion, isSyncedPath, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
 import { matchesRemoteHash } from './contentHash.js'
+import { assertSidecarClient } from './merge.js'
+import { diag } from '../../diagnostics/src/index.js'
 import { oneDriveProvider } from './providers/oneDrive.js'
 import { googleDriveProvider } from './providers/googleDrive.js'
 import { mockProvider } from './providers/mock.js'
@@ -82,7 +84,9 @@ async function runSync(reason) {
   if (inFlight) return inFlight
   followUpScheduled = false
   inFlight = (async () => {
-    await broadcast({ state: 'syncing', error: null })
+    // No "syncing" broadcast here: a cycle that only confirms nothing changed
+    // must not flip the UI to "Backing up" (#789). reportProgress announces
+    // real work (listing, uploads, downloads) when it starts.
     try {
       if (!currentProviders.length) {
         await broadcast({ state: 'idle' })
@@ -133,12 +137,13 @@ async function runSync(reason) {
         if (!ctx) continue
         try {
           await pullProvider(p, ctx, reconcileDeletes)
+          await saveManifest(p.id, ctx, { complete: ctx.complete && !ctx.pullFailures })
           providerStatuses[p.id] = ctx.complete
             ? { connected: true, state: 'synced', error: null }
             : { connected: true, state: 'syncing', error: null }
         } catch (e) { await fail(p, e) }
       }
-      if (!reconcileDeletes && currentProviders.every(p => contexts.has(p.id) && !providerStatuses[p.id]?.error)) {
+      if (!reconcileDeletes && currentProviders.every(p => contexts.get(p.id)?.listed && !providerStatuses[p.id]?.error)) {
         await reconcileDeletesAcrossProviders(currentProviders, contexts)
       }
       const queued = await peekAll()
@@ -197,6 +202,11 @@ function scheduleFollowUp(delayMs = 1000) {
   setTimeout(() => runSync('follow-up').catch(error => console.error('[folder-sync sw] follow-up failed:', error)), delayMs)
 }
 
+// Root `planner-*.md` other than the completed archive: legacy forks (#875).
+function isAlternateBoard(name) {
+  return /^planner-[^/]+\.md$/i.test(name) && name.toLowerCase() !== 'planner-completed.md'
+}
+
 // ---- retry, stuck-file and progress bookkeeping (#789) ----
 
 const STUCK_AFTER = 3
@@ -246,6 +256,7 @@ let cycleProgress = { total: 0, done: 0, at: 0 }
 async function reportProgress(providerId, phase, delta = 0, addTotal = 0) {
   cycleProgress.done += delta
   cycleProgress.total += addTotal
+  if (phase === 'checking' || (phase !== 'listing' && !cycleProgress.total)) return
   const now = Date.now()
   if (now - cycleProgress.at < 500 && cycleProgress.done < cycleProgress.total) return
   cycleProgress.at = now
@@ -268,7 +279,8 @@ async function runPool(items, limit, worker) {
   if (failure) throw failure
 }
 
-async function pushProvider(provider) {
+async function pushProvider(rawProvider) {
+  let provider = rawProvider
   const tok = await getTokens(provider.id)
   if (!tok) throw new Error('reconnect-required')
 
@@ -276,11 +288,40 @@ async function pushProvider(provider) {
   // push step avoid clobbering pre-existing remote data on the FIRST sync after
   // a provider is connected (the data-loss-on-connect bug): queued local
   // deletes/overwrites must never destroy files we've never seen on this remote.
-  await reportProgress(provider.id, 'listing')
-  const remoteList = (await provider.listRemote(provider)).filter(item => isSyncedPath(item.name))
+  const listing = await listOrReuse(provider)
+  const remoteList = listing.items
   const remoteNames = new Set(remoteList.map(i => i.name))
   const remoteByName = new Map(remoteList.map(item => [item.name, item]))
-  await forgetUnsyncedTracking(provider.id)
+  if (listing.listed) {
+    await forgetUnsyncedTracking(provider.id)
+    // Version fence: before uploading anything, refuse if a newer client has
+    // raised the board sidecar's minimum level. A newer client's sidecar write
+    // shows up as a remote change, so this runs whenever it could have moved.
+    for (const name of Object.keys(RECORD_CODECS)) {
+      const sidecar = `${name}.sync.json`
+      if (remoteNames.has(sidecar)) assertSidecarClient(await provider.readRemote(provider, sidecar))
+    }
+  }
+  // Record this cycle's own cloud writes so the next change probe does not
+  // mistake them for another device's edits, and keep the manifest current.
+  const selfChanges = []
+  const base = name => name.split('/').pop()
+  provider = {
+    ...provider,
+    async writeRemote(config, name, content) {
+      const res = await config.__inner.writeRemote(config.__inner, name, content)
+      selfChanges.push(`${base(name)}|${res.mtime}`)
+      remoteByName.set(name, { name, mtime: res.mtime, hashes: res.hashes || null })
+      return res
+    },
+    async deleteRemote(config, name) {
+      await config.__inner.deleteRemote(config.__inner, name)
+      selfChanges.push(`${base(name)}|deleted`)
+      remoteByName.delete(name)
+    },
+    async readRemote(config, name) { return config.__inner.readRemote(config.__inner, name) },
+    __inner: provider,
+  }
 
   // 1) Push this provider's pending list (see fanOutQueue). Progress is saved
   // after every file so a service worker killed mid-cycle resumes where it
@@ -289,12 +330,18 @@ async function pushProvider(provider) {
   // Missing remote files are not tombstones. Repair an empty/reset target even
   // if an older worker already marked its first-contact seed complete, but do
   // not re-upload a previously synced file that was deleted remotely (#875).
+  const trackedNow = await trackedRemoteNames(provider.id)
+  const trackedPlain = trackedNow.filter(name => !isSidecarPath(name) && !RECORD_CODECS[name])
+  const remoteWiped = isMassDeletion({
+    deletableCount: trackedPlain.length,
+    toDeleteCount: trackedPlain.filter(name => !remoteNames.has(name)).length,
+  })
   const pending = planProviderPush({
     pending: await getPending(provider.id),
     seed: planRemoteRepairSeed({
       mirror: (await localMirrorNames()).filter(isSyncedPath),
       remoteNames,
-      tracked: await trackedRemoteNames(provider.id),
+      tracked: trackedNow,
       isSidecar: isSidecarPath,
       isRecordFile: name => !!RECORD_CODECS[name],
     }),
@@ -338,7 +385,22 @@ async function pushProvider(provider) {
     }
     const localContent = await readLocal(name)
     const tracked = !!(await getRemoteMtime(provider.id, name))
-    const action = planPlainPush({ localContent, tracked, remoteHas: remoteNames.has(name) })
+    let action = planPlainPush({ localContent, tracked, remoteHas: remoteNames.has(name) })
+    // A queued file that this device synced before and that is now gone from
+    // the cloud was deleted there after it was queued. Re-uploading it is the
+    // resurrection #875 kept seeing. Only a local edit made since the last
+    // successful sync (local bytes differ from the stored checksum) may
+    // recreate it. Unchanged or unprovable copies yield to the remote delete,
+    // which pull-side reconciliation then applies locally.
+    if (action === 'write' && tracked && !remoteNames.has(name) && !remoteWiped) {
+      const stored = await getRemoteSum(provider.id, name)
+      if (!stored || stored === await contentSum(localContent) || isAlternateBoard(name)) {
+        diag('folder-sync.sw', 'remote-deleted-pending-skip', { name, provider: provider.id, edited: false })
+        action = 'skip'
+      }
+    }
+    // Legacy alternate boards (#875) are never created in a cloud that lacks them.
+    if (action === 'write' && !remoteNames.has(name) && isAlternateBoard(name)) action = 'skip'
     try {
       if (action === 'delete') {
         await provider.deleteRemote(provider, name)
@@ -373,7 +435,42 @@ async function pushProvider(provider) {
     // cloud copy intact; the pull step below downloads it (cloud wins).
     await done()
   }
-  return { remoteList, remoteNames, remoteByName, complete }
+  return { provider, remoteList, remoteNames, remoteByName, complete, listed: listing.listed, listing, selfChanges }
+}
+
+// Full listing only when needed (#789): first contact, after reset or a
+// provider switch (no manifest), a corrupt or stale (6 h) manifest, an expired
+// change link, an incomplete earlier pass, or a change the probe reports.
+// Otherwise the stored manifest stands in for the listing.
+const manifestKey = id => `manifest:${id}`
+const FULL_LIST_MAX_AGE_MS = 6 * 3600_000
+async function listOrReuse(provider) {
+  const manifest = await idbGet(META_STORE, manifestKey(provider.id))
+  const usable = manifest && Array.isArray(manifest.items) && manifest.deltaLink &&
+    Date.now() - manifest.listedAt < FULL_LIST_MAX_AGE_MS
+  let deltaLink = null
+  if (provider.probeChanges) {
+    await reportProgress(provider.id, 'checking')
+    const probe = await provider.probeChanges(provider, usable ? { deltaLink: manifest.deltaLink, ignore: manifest.self || [] } : {})
+    if (usable && probe.deltaLink && !probe.changed) {
+      return { items: manifest.items, deltaLink: probe.deltaLink, listedAt: manifest.listedAt, listed: false }
+    }
+    deltaLink = probe.deltaLink
+  }
+  await reportProgress(provider.id, 'listing')
+  const items = (await provider.listRemote(provider)).filter(item => isSyncedPath(item.name))
+  return { items, deltaLink, listedAt: Date.now(), listed: true }
+}
+
+// Persist what this cycle learned. An incomplete pull, or downloads that failed,
+// clears the change link so the next cycle lists fully and finishes the job.
+async function saveManifest(providerId, ctx, { complete }) {
+  await idbSet(META_STORE, manifestKey(providerId), {
+    items: [...ctx.remoteByName.values()],
+    deltaLink: complete ? ctx.listing.deltaLink : null,
+    listedAt: ctx.listing.listedAt,
+    self: ctx.selfChanges,
+  })
 }
 
 // Older builds tracked tool output (e.g. `.playwright-mcp/`). It is no longer
@@ -385,8 +482,11 @@ async function forgetUnsyncedTracking(providerId) {
   }
 }
 
-async function pullProvider(provider, context, reconcileDeletes = false) {
-  const { remoteList, remoteNames } = context
+async function pullProvider(_provider, context, reconcileDeletes = false) {
+  const { provider, remoteList, remoteNames } = context
+  // Nothing changed in the cloud since the last complete pass: there is
+  // nothing to download and no deletion to reconcile.
+  if (!context.listed) return
   const pendingPush = new Set(await getPending(provider.id))
   const startedAt = Date.now()
   let pulled = 0
@@ -424,7 +524,15 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
     // remote deletion.
     const snapshot = await readLocalSnapshot(item.name)
     const localPresent = snapshot.content != null
-    if (!shouldPullRemote({ lastSeen, remoteMtime: item.mtime, localPresent })) continue
+    if (!shouldPullRemote({ lastSeen, remoteMtime: item.mtime, localPresent })) {
+      // Backfill the checksum for files synced before checksums were stored,
+      // from the listing's own hash, so later decisions can tell a local edit
+      // from an unchanged copy (#875/#789).
+      if (item.hashes && !(await getRemoteSum(provider.id, item.name)) && await matchesRemoteHash(snapshot.content, item.hashes)) {
+        await setRemoteSum(provider.id, item.name, await contentSum(snapshot.content))
+      }
+      continue
+    }
     // A newer mtime or a missing checksum record is not a content change when
     // the cloud's own hash matches the local copy (#789). Record it as synced
     // instead of downloading identical bytes.
@@ -445,6 +553,7 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
       await clearFileFailure(provider.id, item.name)
     } catch (error) {
       if (isTransient(error)) throw error
+      context.pullFailures = (context.pullFailures || 0) + 1
       await noteFileFailure(provider.id, item.name, error)
     }
     await reportProgress(provider.id, 'downloading', 1)

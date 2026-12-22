@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetch, listFolderRecursive } from './oneDrive.js'
+import { fetch, isRemoteChange, listFolderRecursive } from './oneDrive.js'
 
 // Regression test for task #371: journals past Microsoft Graph's first
 // `/children` page were silently dropped, so high-ID journals (e.g.
@@ -117,5 +117,25 @@ describe('OneDrive listing and throttling (#789)', () => {
 
     vi.stubGlobal('fetch', vi.fn(async () => throttled(90)))
     await expect(fetch('u', {}, { sleep })).rejects.toMatchObject({ transient: true, retryAfterMs: 90_000 })
+  })
+})
+
+describe('OneDrive change probe classification (#789)', () => {
+  const at = '2026-12-22T22:22:00Z'
+  const ms = Date.parse(at)
+  it('ignores folder bookkeeping, tool output and this device\'s own writes', () => {
+    const skip = new Set([`planner.md.sync.json|${ms}`, 'old.md|deleted'])
+    expect(isRemoteChange({ root: {}, folder: {} }, skip)).toBe(false)
+    expect(isRemoteChange({ name: 'journal', folder: {} }, skip)).toBe(false)
+    expect(isRemoteChange({ name: 'console.log', file: {}, parentReference: { path: '/drive/root:/Apps/Focus Planner/.playwright-mcp' } }, skip)).toBe(false)
+    expect(isRemoteChange({ name: 'planner.md.sync.json', file: {}, lastModifiedDateTime: at }, skip)).toBe(false)
+    expect(isRemoteChange({ name: 'old.md', deleted: {} }, skip)).toBe(false)
+  })
+  it('reports edits, deletions and folder removals from elsewhere', () => {
+    const skip = new Set()
+    expect(isRemoteChange({ name: 'planner-rave.md', file: {}, lastModifiedDateTime: at }, skip)).toBe(true)
+    expect(isRemoteChange({ name: 'task-1.md', deleted: {} }, skip)).toBe(true)
+    expect(isRemoteChange({ deleted: {} }, skip)).toBe(true)
+    expect(isRemoteChange({ name: 'Career', folder: {}, deleted: {} }, skip)).toBe(true)
   })
 })

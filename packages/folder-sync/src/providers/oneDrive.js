@@ -36,6 +36,7 @@ export function oneDriveProvider({ clientId }) {
 
     // Isomorphic HTTP helpers used by the SW
     listRemote,
+    probeChanges,
     readRemote,
     writeRemote,
     deleteRemote,
@@ -238,6 +239,44 @@ async function listOneFolder(token, prefix, out, folders) {
     }
     nextUrl = data['@odata.nextLink'] || null
   }
+}
+
+// Remote change feed (#789). Graph's delta API reports what changed in the app
+// folder since a saved link. Sync uses it only as a cheap "did anything change?"
+// probe: no change means the last full listing is still accurate, so an idle,
+// reload or open cycle costs one request instead of a recursive listing. Any
+// change, an expired link (410) or an unsupported request falls back to a full
+// listing, so correctness never depends on interpreting delta items.
+const MAX_DELTA_PAGES = 50
+async function probeChanges(providerConfig, { deltaLink, ignore = [] } = {}) {
+  const token = await ensureToken(providerConfig)
+  const skip = new Set(ignore)
+  let url = deltaLink || `${APPROOT}/delta?token=latest`
+  let changed = !deltaLink
+  for (let pages = 0; url && pages < MAX_DELTA_PAGES; pages++) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    if (!res.ok) {
+      if (res.status === 401 || res.status >= 500) throw new Error(`OneDrive delta failed: ${res.status}`)
+      return { deltaLink: null, changed: true }
+    }
+    const data = await res.json()
+    if (deltaLink && !changed) changed = (data.value || []).some(item => isRemoteChange(item, skip))
+    if (data['@odata.deltaLink']) return { deltaLink: data['@odata.deltaLink'], changed }
+    url = data['@odata.nextLink'] || null
+  }
+  return { deltaLink: null, changed: true }
+}
+
+// A delta entry counts as a change unless it is folder bookkeeping, tool output
+// outside sync, or this device's own write/delete from its previous cycle
+// (matched by name and exact modified time, or name for deletions).
+export function isRemoteChange(item, skip = new Set()) {
+  if (item.root) return false
+  if (item.folder && !item.deleted) return false
+  const name = item.name || ''
+  if (name.startsWith('.') || /\/\./.test(item.parentReference?.path || '')) return false
+  if (item.deleted) return !(name && skip.has(`${name}|deleted`))
+  return !skip.has(`${name}|${Date.parse(item.lastModifiedDateTime)}`)
 }
 
 async function readRemote(providerConfig, filename) {
