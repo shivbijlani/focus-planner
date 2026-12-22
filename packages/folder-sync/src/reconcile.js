@@ -101,6 +101,39 @@ export function planMirrorSync({ mirrorDeleted, mirrorContent, activeContent }) 
   return action
 }
 
+/**
+ * Choose local replica files to (re)upload because the remote lacks them.
+ *
+ * A file this device previously synced with the provider (tracked mtime) that
+ * is now missing remotely was deleted there; uploading the cached copy would
+ * resurrect it before the pull step can propagate the deletion (#875). Such
+ * files are left to pull-side delete reconciliation. Only when every tracked
+ * plain file vanished at once (a wiped/reset remote, see isMassDeletion) is the
+ * full local replica used to repair the remote. Record files always repair:
+ * row tombstones, not file absence, carry their deletions.
+ */
+export function planRemoteRepairSeed({
+  mirror = [],
+  remoteNames,
+  tracked = [],
+  isSidecar = () => false,
+  isRecordFile = () => false,
+}) {
+  const remote = remoteNames instanceof Set ? remoteNames : new Set(remoteNames)
+  const trackedSet = tracked instanceof Set ? tracked : new Set(tracked)
+  const trackedPlain = [...trackedSet].filter(name => !isSidecar(name) && !isRecordFile(name))
+  const remoteWiped = isMassDeletion({
+    deletableCount: trackedPlain.length,
+    toDeleteCount: trackedPlain.filter(name => !remote.has(name)).length,
+  })
+  return mirror.filter(name => {
+    if (remote.has(name)) return false
+    if (remoteWiped || isRecordFile(name) || !trackedSet.has(name)) return true
+    diag('folder-sync.reconcile', 'repair-seed-skip', { name, reason: 'remote-deleted' })
+    return false
+  })
+}
+
 export function filesToDeleteLocally({
   candidates,
   remoteNames,

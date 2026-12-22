@@ -5,7 +5,7 @@ import { enqueue, peekAll, dequeue, has as isQueued } from './queue.js'
 import { getTokens } from './auth/tokenStore.js'
 import { idbGet, idbSet, idbKeys, idbDel } from './idb.js'
 import { reconcileRecordsFile, isSidecarPath } from './records.js'
-import { filesToDeleteLocally, planPlainPush, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
+import { filesToDeleteLocally, planPlainPush, planRemoteRepairSeed, shouldPullRemote, isMassDeletion, isValidRemotePath, planProviderPush, pendingKey, seededKey } from './reconcile.js'
 import { oneDriveProvider } from './providers/oneDrive.js'
 import { googleDriveProvider } from './providers/googleDrive.js'
 import { mockProvider } from './providers/mock.js'
@@ -177,10 +177,17 @@ async function pushProvider(provider) {
   // stopped, and a time budget leaves room for the other providers and the
   // pull phase; whatever is left simply carries over to the next cycle.
   // Missing remote files are not tombstones. Repair an empty/reset target even
-  // if an older worker already marked its first-contact seed complete.
+  // if an older worker already marked its first-contact seed complete, but do
+  // not re-upload a previously synced file that was deleted remotely (#875).
   const pending = planProviderPush({
     pending: await getPending(provider.id),
-    seed: (await localMirrorNames()).filter(name => !remoteNames.has(name)),
+    seed: planRemoteRepairSeed({
+      mirror: await localMirrorNames(),
+      remoteNames,
+      tracked: await trackedRemoteNames(provider.id),
+      isSidecar: isSidecarPath,
+      isRecordFile: name => !!RECORD_CODECS[name],
+    }),
     isRecordFile: name => !!RECORD_CODECS[name],
     isSidecar: isSidecarPath,
   })
