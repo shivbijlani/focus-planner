@@ -345,6 +345,30 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     expect((await readLocalSnapshot('planner-rave.md')).content).toBe('# planner-rave.md')
   })
 
+  it('drops a file deleted from every connected cloud and re-uploads it to neither (#875)', async () => {
+    const names = ['journal/task-1.md', 'journal/task-2.md', 'planner-rave.md']
+    for (const name of names) {
+      await saveLocalReplica(name, `# ${name}`, { importing: true })
+      for (const id of ['onedrive', 'google-drive']) {
+        clouds.get(id).files.set(name, `# ${name}`)
+        await idbSet('meta', `mtime:${id}:${name}`, 1)
+        await idbSet('meta', `seeded:${id}`, 1)
+      }
+    }
+    for (const id of ['onedrive', 'google-drive']) clouds.get(id).files.delete('planner-rave.md')
+
+    await cycle()
+    await cycle()
+
+    expect((await readLocalSnapshot('planner-rave.md')).content).toBeNull()
+    expect(posts).toContainEqual({ type: 'remote-update', name: 'planner-rave.md' })
+    for (const id of ['onedrive', 'google-drive']) {
+      expect(clouds.get(id).files.has('planner-rave.md')).toBe(false)
+      expect(clouds.get(id).writes).not.toContain('planner-rave.md')
+    }
+    expect((await readLocalSnapshot('journal/task-1.md')).content).toBe('# journal/task-1.md')
+  })
+
   it('still repairs a wiped cloud that lost every tracked file', async () => {
     const cloud = clouds.get('onedrive')
     for (const name of ['journal/task-1.md', 'journal/task-2.md']) {

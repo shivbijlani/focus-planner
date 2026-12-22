@@ -126,6 +126,9 @@ async function runSync(reason) {
             : { connected: true, state: 'syncing', error: null }
         } catch (e) { fail(p, e) }
       }
+      if (!reconcileDeletes && currentProviders.every(p => contexts.has(p.id) && !providerStatuses[p.id]?.error)) {
+        await reconcileDeletesAcrossProviders(currentProviders, contexts)
+      }
       const queued = await peekAll()
       for (const p of currentProviders) {
         const ps = providerStatuses[p.id]
@@ -340,6 +343,42 @@ async function pullProvider(provider, context, reconcileDeletes = false) {
     } else {
       console.warn(`[folder-sync sw] ${provider.id}: skipping mass deletion of ${toDelete.length} file(s) — remote looks wiped/partial`)
     }
+  }
+}
+
+// With several providers, absence from one cloud is not a deletion: another
+// cloud may legitimately still hold the file, and propagating the delete would
+// destroy data there. But a file this device synced that is now absent from
+// EVERY connected cloud was deleted everywhere; drop the cached copy so it
+// leaves the sidebar instead of lingering as a ghost (#875).
+async function reconcileDeletesAcrossProviders(providers, contexts) {
+  const remoteNames = new Set()
+  const tracked = new Set()
+  const pending = new Set(await peekAll())
+  for (const p of providers) {
+    const { remoteList, remoteNames: names } = contexts.get(p.id)
+    if (!remoteList.length) return
+    for (const name of names) remoteNames.add(name)
+    for (const name of await trackedRemoteNames(p.id)) tracked.add(name)
+    for (const name of await getPending(p.id)) pending.add(name)
+  }
+  const toDelete = filesToDeleteLocally({
+    candidates: tracked,
+    remoteNames,
+    pending,
+    isSidecar: isSidecarPath,
+    isRecordFile: (name) => !!RECORD_CODECS[name],
+  })
+  const deletableCount = [...tracked].filter(
+    (name) => !isSidecarPath(name) && !RECORD_CODECS[name] && !pending.has(name),
+  ).length
+  if (isMassDeletion({ deletableCount, toDeleteCount: toDelete.length })) {
+    console.warn(`[folder-sync sw] skipping mass deletion of ${toDelete.length} file(s) absent from every cloud`)
+    return
+  }
+  for (const name of toDelete) {
+    await deleteLocal(name)
+    for (const p of providers) await clearRemoteMtime(p.id, name)
   }
 }
 
