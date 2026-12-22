@@ -87,7 +87,11 @@ The domain's behavioural spec comes from `packages/folder-sync/src/codecs/mdTabl
 The UI reports a connected but not-yet-checked target as pending, not backed up. A
 cycle remains in progress while either its per-provider pending list or the shared
 queue contains work, including changes just pulled from another target. Settings
-shows the pending count returned at the end of each cycle.
+shows the pending count returned at the end of each cycle. A queued plain file
+whose cached bytes match the SHA-256 last stored on a provider is already backed
+up there. It is dropped from that provider's pending list and count (#875), so
+pulled files fanned out for other targets, and files re-imported on reload, no
+longer show as hundreds pending or upload again.
 Cloud requests carry a 30-second abort deadline that also covers reading their
 response bodies. A stalled request therefore surfaces an error instead of holding
 the worker's in-flight sync indefinitely. Unfinished pending files remain queued
@@ -135,8 +139,11 @@ Conflict copies, Docs, metadata, and live task journals are not bulk-cleanup
 candidates. A backup copy can contain unique edits, so naming is a review aid,
 not proof that its contents are redundant.
 
-**Reset & sign out** is a support-route Settings button with one short confirmation about
-losing local-only data and keeping cloud backups. After confirmation, a lightweight
+**Reset & sign out** is a support-route Settings button with one short in-app
+confirmation about losing local-only data and keeping cloud backups. Reset,
+cleanup deletion and the standalone `reset.html` page never use a native
+`confirm()`, which embedded and automated browsers can suppress or auto-cancel
+(#875). After confirmation, a lightweight
 reset runner replaces the active app engine and shows progress, not another form
 or checklist. The sync worker refuses
 reset while another same-origin app window is open, stops accepting work, and
@@ -151,7 +158,9 @@ written, reset first stops the worker and checks again for other app windows.
 Only after that acknowledgement does it free planner-owned localStorage and
 write the marker. A refusal to stop backup leaves the legacy files untouched.
 
-After reset, signing in restores the existing remote contents, including clutter
+Reset leaves Planner signed out of every provider and never reconnects on its
+own. This lets the user clean a stale cloud folder before signing in. After
+reset, signing in restores the existing remote contents, including clutter
 that was not deleted from that backup. Finish syncing cleanup deletions before
 resetting. Clearing a browser is not a way to clean the cloud.
 

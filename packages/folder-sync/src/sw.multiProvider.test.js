@@ -168,7 +168,8 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
     await cycle()
     const last = statuses.at(-1)
     expect(last.state).toBe('syncing')
-    expect(last.providers.onedrive.pending).toBeGreaterThan(0)
+    expect(last.providers['google-drive'].pending).toBeGreaterThan(0)
+    expect(last.providers.onedrive.pending).toBe(0)
     await cycle()
     expect(statuses.at(-1).state).toBe('synced')
     expect(statuses.at(-1).providers.onedrive.pending).toBe(0)
@@ -367,6 +368,25 @@ describe('actual service worker: device + OneDrive + Google Drive', () => {
       expect(clouds.get(id).writes).not.toContain('planner-rave.md')
     }
     expect((await readLocalSnapshot('journal/task-1.md')).content).toBe('# journal/task-1.md')
+  })
+
+  it('does not count or re-upload unchanged files re-queued after a pull or reload (#875)', async () => {
+    const cloud = clouds.get('onedrive')
+    const names = Array.from({ length: 5 }, (_, i) => `journal/task-${i}.md`)
+    for (const name of names) cloud.files.set(name, `# ${name}`)
+
+    await cycle(['onedrive'])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+
+    for (const name of names) await enqueue(name)
+    await saveLocalReplica('journal/task-0.md', '# edited')
+    await enqueue('journal/task-0.md')
+    cloud.writes.length = 0
+    await cycle(['onedrive'])
+
+    expect(cloud.writes).toEqual(['journal/task-0.md'])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+    expect(await idbGet('meta', 'pending:onedrive')).toEqual([])
   })
 
   it('still repairs a wiped cloud that lost every tracked file', async () => {

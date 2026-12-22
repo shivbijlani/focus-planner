@@ -4381,6 +4381,19 @@ span.agent-session-link {
   line-height: 1.35;
 }
 
+.settings-dialog-confirm {
+  border: 1px solid #e94560;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin: 0.5rem 0;
+}
+
+.settings-dialog-confirm p {
+  margin: 0 0 0.5rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
 .sync-dot {
   width: 8px;
   height: 8px;

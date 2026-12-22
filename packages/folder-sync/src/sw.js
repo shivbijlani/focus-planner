@@ -133,7 +133,7 @@ async function runSync(reason) {
       for (const p of currentProviders) {
         const ps = providerStatuses[p.id]
         if (!ps) continue
-        ps.pending = new Set([...(await getPending(p.id)), ...queued]).size
+        ps.pending = new Set([...(await getPending(p.id)), ...await dropInSync(p.id, queued)]).size
         if (ps.state === 'synced' && ps.pending > 0) ps.state = 'syncing'
       }
       const states = Object.values(providerStatuses).map(s => s.state)
@@ -541,7 +541,7 @@ async function fanOutQueue(providers) {
     }
     const plan = planProviderPush({
       pending: await getPending(p.id),
-      queued,
+      queued: await dropInSync(p.id, queued),
       seed,
       isRecordFile: (name) => !!RECORD_CODECS[name],
       isSidecar: isSidecarPath,
@@ -550,6 +550,22 @@ async function fanOutQueue(providers) {
     if (!seeded) await idbSet(META_STORE, seededKey(p.id), Date.now())
   }
   for (const name of queued) await dequeue(name)
+}
+
+// A queued name whose cached bytes match what this provider last stored is
+// already backed up there. Queuing it anyway (reload imports, pulled files fanned
+// out for other targets) inflates "N pending" and the upload backlog (#875).
+async function dropInSync(providerId, names) {
+  const out = []
+  for (const name of names) {
+    if (!RECORD_CODECS[name] && !isSidecarPath(name) && await getRemoteMtime(providerId, name)) {
+      const stored = await getRemoteSum(providerId, name)
+      const content = stored && await readLocal(name)
+      if (content != null && stored === await contentSum(content)) continue
+    }
+    out.push(name)
+  }
+  return out
 }
 
 async function broadcast(partial) {
