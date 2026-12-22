@@ -12,6 +12,7 @@ import { createProvider, getProvider as getProviderDefinition, listProviders } f
 import { PROVIDERS } from './providerTypes.js'
 import { scaffoldAgentsDoc } from '../config/agentsDoc.js'
 import { scaffoldAgentGate } from '../config/agentGate.js'
+import { isAlternateBoardPath, PLAN_FILE } from '../config/branding.js'
 import { getActiveTombstoneIds } from '../idTombstones.js'
 import { recordDiagnosticEvent } from './diagnostics.js'
 
@@ -372,6 +373,11 @@ export async function read(path) {
 
 export async function write(path, content) {
   if (!_provider) throw new Error('No provider set')
+  if (isAlternateBoardPath(path)) {
+    const message = `Alternate board ${path} is read-only in Planner. Use ${PLAN_FILE} for task edits.`
+    recordDiagnosticEvent('write', message)
+    throw new Error(message)
+  }
   // Route through the engine: writes the active provider, mirrors to IndexedDB,
   // enqueues the file, and nudges the service worker to sync.
   await getEngine().writeFile(path, content)

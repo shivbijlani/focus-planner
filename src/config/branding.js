@@ -16,6 +16,11 @@ export const APP_DESCRIPTION = 'Markdown-backed task planner for focus and produ
 export const PLAN_FILE = 'planner.md'
 export const COMPLETED_FILE = 'planner-completed.md'
 
+export function isAlternateBoardPath(path) {
+  const name = path.toLowerCase()
+  return /^planner-[^/\\]+\.md$/.test(name) && name !== COMPLETED_FILE
+}
+
 // Default folder name when the app creates a folder inside a cloud provider
 // (e.g. Google Drive). For OneDrive, the folder name is controlled by the
 // AAD app registration's display name, not by code.

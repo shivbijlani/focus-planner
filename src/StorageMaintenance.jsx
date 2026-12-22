@@ -65,7 +65,7 @@ export default function StorageMaintenance({ showClutter, onShowClutter, onDataC
       <input type="checkbox" checked={showClutter} onChange={event => onShowClutter(event.target.checked)} />
       {' '}Show technical files in the sidebar
     </label>
-    <p className="settings-dialog-subtle">Hidden files are kept and still backed up. Journals, supporting documents, and personal folders stay visible. Agent settings remain available above.</p>
+    <p className="settings-dialog-subtle">Show past journals, personal folders, and read-only alternate boards. Hidden files are kept and still backed up. Agent settings remain available above.</p>
     {canList && <>
       <button className="storage-footer-btn sync-target-action" disabled={busy} onClick={scan}>Review cleanup candidates</button>
       {candidates && <>

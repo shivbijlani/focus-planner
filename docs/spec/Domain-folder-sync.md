@@ -108,10 +108,18 @@ until a complete pass and continues to report syncing.
 
 ## Browser reset and cleanup
 
-Settings offers **Clean up & reset**. Technical files are hidden in the sidebar
-by default, with a reversible **Show technical files** preference. This is a
-presentation filter only: files continue to sync. Personal folders, journals,
-supporting task documents, and alternate boards remain visible.
+By default the sidebar shows the canonical board and completed archive, existing
+journals and supporting documents for tasks on the active board (Today and
+Deferred), and a link to Docs. The journal list uses filenames, not journal
+contents. Past journals and other files are still reachable via Settings >
+**Clean up & reset** > **Show technical files**. Journal links still work.
+
+Root `planner-*.md` files other than `planner-completed.md` are legacy alternate
+boards, not additional task boards. The Planner editor can open them read-only
+and its normal write API rejects edits or creation at those paths (#875).
+Backup and restore still preserve existing files at their original paths,
+including alternate boards. Hiding them does not remove them from backup or
+make them cleanup candidates.
 
 Browser Storage cleanup lists recognized Playwright output, named browser
 snapshots, and old `.bak`/`.backup` copies. Nothing is selected automatically.

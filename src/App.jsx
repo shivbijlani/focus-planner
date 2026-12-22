@@ -42,14 +42,14 @@ import * as ops from './focusPlanOps.js'
 import { deleteJournalForTask } from './journalDelete.js'
 import { parseTgLink } from '../packages/telegram-bridge/src/deepLink.js'
 import { renderJournalLines } from './markdown/markdownRender.jsx'
-import { useTaskDoc, journalDeepLink, taskLinkPlan, mobileTaskMenuLinks } from './docsIndex.js'
+import { useTaskDoc, journalDeepLink, taskLinkPlan, mobileTaskMenuLinks, docsAppHref } from './docsIndex.js'
 import { useAgentSessionLinks, useAnnouncedDevices } from './useAgentMetadata.js'
 import AgentSessionLinks from './AgentSessionLinks.jsx'
 import LaneChip from './LaneChip.jsx'
 import LanesSettingsSection, { LanePicker } from './LanesSettings.jsx'
 import { LanesBoardContext, useLanes } from './useLanes.js'
 import { canonicalTaskId, laneView, readLaneBoard, resolveTaskLane } from './lanes/lanes.js'
-import { hideDocsFolder, hideAgentMetadataFolder, hideSidebarClutter } from './fileTreeFilter.js'
+import { hideDocsFolder, hideAgentMetadataFolder, filterPlannerTree } from './fileTreeFilter.js'
 import StorageMaintenance from './StorageMaintenance.jsx'
 import { journalFilePresentation } from './fileTreePresentation.js'
 import { useTaskBriefing } from './taskBriefing.js'
@@ -71,7 +71,7 @@ import {
 // hash is cleared after the first run, so later runs must still honour it until the user
 // navigates somewhere themselves.
 let pendingJournalDeepLink = typeof window !== 'undefined' ? journalDeepLink(window.location.hash) : null
-import { PLAN_FILE, COMPLETED_FILE } from './config/branding.js'
+import { PLAN_FILE, COMPLETED_FILE, isAlternateBoardPath } from './config/branding.js'
 import profile from '#planner/deployment-profile'
 import { linkedNavFallbackFile } from './linkedNav.js'
 import { clampMenuPosition, menuMaxHeight } from './menuPosition.js'
@@ -884,7 +884,7 @@ function FileTree({ items, onSelect, selectedPath }) {
                 >
                   <span className="folder-caret">{openPaths.has(item.path) ? '▾' : '▸'}</span>
                   <span className="folder-icon">📁</span>
-                  <span className="folder-name">{item.name}</span>
+                  <span className="folder-name">{item.path === 'journal' ? 'Journal' : item.name}</span>
                   {(() => {
                     const count = countTreeFiles(item)
                     return count > 0 ? <span className="folder-count">{count}</span> : null
@@ -4150,7 +4150,7 @@ function JournalChatView({ content, filePath, onContentUpdate, onNavigate, onOpe
 }
 
 // Markdown Editor View component
-function MarkdownView({ content, filePath, onContentUpdate, onNavigate, headerExtra }) {
+function MarkdownView({ content, filePath, onContentUpdate, onNavigate, headerExtra, readOnly = false }) {
   const [editedContent, setEditedContent] = useState(content)
   const [isDirty, setIsDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -4173,7 +4173,7 @@ function MarkdownView({ content, filePath, onContentUpdate, onNavigate, headerEx
   }
 
   const handleSave = async () => {
-    if (!isDirty) return
+    if (readOnly || !isDirty) return
     setSaving(true)
     await onContentUpdate(editedContent)
     setIsDirty(false)
@@ -4208,15 +4208,18 @@ function MarkdownView({ content, filePath, onContentUpdate, onNavigate, headerEx
         <h1>{filePath.split(/[/\\]/).pop()}</h1>
         <div className="editor-status">
           {headerExtra}
-          {saving && <span className="saving">Saving...</span>}
-          {isDirty && !saving && <span className="unsaved">Unsaved changes</span>}
-          {!isDirty && !saving && <span className="saved">✓ Saved</span>}
+          {readOnly ? <span>Read-only alternate board</span> : <>
+            {saving && <span className="saving">Saving...</span>}
+            {isDirty && !saving && <span className="unsaved">Unsaved changes</span>}
+            {!isDirty && !saving && <span className="saved">✓ Saved</span>}
+          </>}
         </div>
       </div>
       <textarea
         ref={textareaRef}
         className="markdown-editor"
         value={editedContent}
+        readOnly={readOnly}
         onChange={handleChange}
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
@@ -5028,6 +5031,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
               </div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.message && <div className="storage-footer-error">{oneDrive.message}</div>}
               <div className="storage-footer-note">
+                Backups include hidden files, including any existing alternate boards.{' '}
                 You can keep using {APP_NAME} without signing in. If you edit offline, backup resumes when you reconnect.
               </div>
               </div>
@@ -5134,7 +5138,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
 function App() {
   // 'loading' | 'pick-storage' | 'ready'
   const [appState, setAppState] = useState('loading')
-  const [files, setFiles] = useState([])
+  const [{ files, board }, setSidebarData] = useState({ files: [], board: '' })
   const [showClutter, setShowClutter] = useState(() => localStorage.getItem('fp-show-technical-files') === '1')
   const changeShowClutter = value => {
     try {
@@ -5150,6 +5154,12 @@ function App() {
   const [syncStatus, setSyncStatus] = useState(storage.getSyncStatus())
   const [selectedFile, setSelectedFile] = useState(PLAN_FILE)
   const [content, setContent] = useState('')
+  const activeBoard = selectedFile === PLAN_FILE ? content : board
+  const sidebarFiles = useMemo(() => {
+    if (showClutter) return files
+    const activeTaskIds = new Set(ops.listBoardTasks(activeBoard).map(task => task.id))
+    return filterPlannerTree(files, activeTaskIds)
+  }, [files, activeBoard, showClutter])
   const selectedFileRef = useRef(PLAN_FILE)
   const contentRef = useRef(null)
   // Remember where the board was scrolled so returning from a journal lands you
@@ -5202,7 +5212,11 @@ function App() {
   const loadFiles = async () => {
     try {
       const data = hideAgentMetadataFolder(hideDocsFolder(await storage.getFiles()))
-      setFiles(prev => sameFileTree(prev, data) ? prev : data)
+      const board = await storage.read(PLAN_FILE)
+      setSidebarData(prev => {
+        const files = sameFileTree(prev.files, data) ? prev.files : data
+        return files === prev.files && board === prev.board ? prev : { files, board }
+      })
     } catch (err) {
       console.error('Failed to load files:', err)
     }
@@ -5533,6 +5547,9 @@ function App() {
     try {
       contentWriteInFlightRef.current = true
       await storage.write(selectedFile, newContent)
+      if (selectedFile === PLAN_FILE) {
+        setSidebarData(prev => ({ ...prev, board: newContent }))
+      }
       setContent(newContent)
     } catch (err) {
       console.error('Failed to update file:', err)
@@ -5574,11 +5591,12 @@ function App() {
         </div>
         <div className="sidebar-file-tree">
           <FileTree
-            items={showClutter ? files : hideSidebarClutter(files)}
+            items={sidebarFiles}
             onSelect={handleSelectFile}
             selectedPath={selectedFile}
           />
         </div>
+        <a className="file sidebar-docs-link" href={docsAppHref()}>📄 Docs</a>
         <StorageFooter
           folderName={folderName}
           syncStatus={syncStatus}
@@ -5735,10 +5753,12 @@ function App() {
             />
           ) : (
             <MarkdownView
+              key={localPath}
               content={content}
               filePath={localPath}
               onContentUpdate={handleContentUpdate}
               onNavigate={handleNavigate}
+              readOnly={isAlternateBoardPath(localPath)}
             />
           )
         ) : (

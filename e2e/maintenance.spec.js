@@ -1,10 +1,51 @@
 import { test, expect } from '@playwright/test'
-import { openPlanner, writeFile, readFile, waitForBoard, listFiles } from './helpers.js'
+import { openPlanner, writeFile, readFile, waitForBoard, listFiles, seedPlan, planWith } from './helpers.js'
 
 async function settings(page) {
   await page.getByRole('button', { name: /Settings/ }).first().click()
   return page.locator('.settings-dialog')
 }
+
+test('default sidebar prioritizes the board, active journals and Docs without discarding alternate files', async ({ page }) => {
+  const alternates = ['planner-board.md', 'planner-rave-2.md', 'planner-rave.md', 'planner-shiv-devbox.md']
+  await seedPlan(page, planWith({
+    today: ['| 17 | - | Canonical Today task | - | 2026-12-21 | |'],
+    deferred: ['| 23 | - | Canonical Deferred task | - | 2026-12-21 | | |'],
+  }), {
+    ...Object.fromEntries(alternates.map(name => [name, `# Alternate board: ${name}`])),
+    'planner-completed.md': '# Completed Tasks\n\n## Past tasks\n\n| ID | Task |\n| --- | --- |\n| 42 | Archived task |',
+    'journal/task-17.md': '# Task 17: Today journal\n\nActive note.',
+    'journal/task-23.md': '# Task 23: Deferred journal',
+    'journal/task-42.md': '# Task 42: Archived journal',
+    'Career/notes.md': '# Career',
+  })
+
+  const sidebar = page.locator('.sidebar-file-tree')
+  const journal = sidebar.getByRole('button', { name: /Journal \d+$/ })
+  await expect(sidebar.getByTitle('planner.md')).toHaveClass(/selected/)
+  await expect(sidebar.getByTitle('planner-completed.md')).toBeVisible()
+  await expect(page.getByRole('row', { name: /Canonical Today task/ })).toBeVisible()
+  await journal.click()
+  await expect(journal.locator('.folder-count')).toHaveText('2')
+  await expect(sidebar.getByRole('button', { name: /task-17\.md/ })).toBeVisible()
+  await expect(sidebar.getByRole('button', { name: /task-23\.md/ })).toBeVisible()
+  await expect(sidebar.getByRole('button', { name: /task-42\.md/ })).toHaveCount(0)
+  for (const name of alternates) await expect(sidebar.getByTitle(name, { exact: true })).toHaveCount(0)
+  await expect(sidebar.getByRole('button', { name: /Career/ })).toHaveCount(0)
+
+  const dialog = await settings(page)
+  await dialog.getByLabel('Show technical files in the sidebar').check()
+  await dialog.locator('.settings-dialog-close').click()
+  for (const name of alternates) await expect(sidebar.getByTitle(name, { exact: true })).toBeVisible()
+  await expect(sidebar.getByRole('button', { name: /task-42\.md/ })).toBeVisible()
+  await sidebar.getByTitle('planner-rave.md', { exact: true }).click()
+  await expect(page.getByText('Read-only alternate board')).toBeVisible()
+  await expect(page.locator('.markdown-editor')).not.toBeEditable()
+  await expect(page.locator('.markdown-editor')).toHaveValue('# Alternate board: planner-rave.md')
+
+  await page.getByRole('link', { name: '📄 Docs' }).click()
+  await expect(page).toHaveURL(/\/docs\.html$/)
+})
 
 test('sidebar clutter toggle is reversible and cleanup requires a recovery download and confirmation', async ({ page }) => {
   await openPlanner(page)

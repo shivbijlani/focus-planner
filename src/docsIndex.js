@@ -57,10 +57,10 @@ function ensureSubscribed() {
   window.addEventListener('pageshow', (e) => { if (e.persisted) invalidateTaskDocs() })
 }
 
-/** Docs app URL for a doc (same origin, separate entry point). */
+/** Docs app URL for the library or a specific doc. */
 export function docsAppHref(docId) {
   const base = import.meta.env?.BASE_URL || '/'
-  return `${base}docs.html${docHref(docId)}`
+  return `${base}docs.html${docId ? docHref(docId) : ''}`
 }
 
 export function taskLinkPlan({ mobile = false, hasDoc = false, hasBriefing = false, hasTelegram = false, hasJournal = false } = {}) {
