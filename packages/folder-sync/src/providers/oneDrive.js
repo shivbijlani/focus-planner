@@ -9,7 +9,9 @@
 
 import { generateCodeVerifier, generateCodeChallenge, generateState } from '../auth/pkce.js'
 import { getTokens, setTokens, clearTokens, isExpired } from '../auth/tokenStore.js'
-import { fetchWithTimeout as fetch } from '../fetchWithTimeout.js'
+import { fetchWithTimeout } from '../fetchWithTimeout.js'
+import { remoteHashesFrom } from '../contentHash.js'
+import { isSyncedPath } from '../reconcile.js'
 
 const PROVIDER_ID = 'onedrive'
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
@@ -136,6 +138,35 @@ async function ensureToken(providerConfig) {
 
 // ---- HTTP (isomorphic) ----
 
+// Graph throttles with 429 (and sheds load with 503/504) plus Retry-After.
+// Short waits are absorbed here; a longer one surfaces as a transient error that
+// carries retryAfterMs, so the worker schedules its retry then instead of
+// hammering the API or giving up until the next page load (#789).
+const MAX_INLINE_RETRY_MS = 10_000
+const RETRYABLE = new Set([429, 503, 504])
+export function retryAfterMs(res, attempt) {
+  const header = res.headers?.get?.('Retry-After')
+  const seconds = Number(header)
+  if (header && Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
+  const date = header ? Date.parse(header) : NaN
+  if (Number.isFinite(date)) return Math.max(0, date - Date.now())
+  return Math.min(1000 * 2 ** attempt, 8000)
+}
+export async function fetch(input, init, { sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchWithTimeout(input, init)
+    if (!RETRYABLE.has(res.status)) return res
+    const wait = retryAfterMs(res, attempt)
+    if (attempt >= 2 || wait > MAX_INLINE_RETRY_MS) {
+      const error = new Error(`OneDrive is busy (${res.status}); retrying in ${Math.ceil(wait / 1000)}s`)
+      error.transient = true
+      error.retryAfterMs = wait
+      throw error
+    }
+    await sleep(wait)
+  }
+}
+
 async function listRemote(providerConfig) {
   const token = await ensureToken(providerConfig)
   return listFolderRecursive(token, '')
@@ -153,32 +184,60 @@ async function listRemote(providerConfig) {
 // grew past ~200 files, the overflow was silently dropped — those journals were
 // never pulled into the local mirror and never appeared in the sidebar. We now
 // follow `@odata.nextLink` until every page is consumed.
+// Folders are listed with bounded parallelism: a sequential walk paid one
+// round trip per folder per cycle, which dominated an idle sync (#789).
+const LIST_CONCURRENCY = 6
 export async function listFolderRecursive(token, prefix) {
+  const out = []
+  const folders = [prefix]
+  let active = 0
+  let failure = null
+  await new Promise((resolve) => {
+    const pump = () => {
+      if (failure || (!folders.length && !active)) return resolve()
+      while (!failure && folders.length && active < LIST_CONCURRENCY) {
+        const folder = folders.shift()
+        active++
+        listOneFolder(token, folder, out, folders)
+          .catch(error => { failure = failure || error })
+          .finally(() => { active--; pump() })
+      }
+    }
+    pump()
+  })
+  if (failure) throw failure
+  return out
+}
+
+async function listOneFolder(token, prefix, out, folders) {
   const firstUrl = prefix
     ? `${APPROOT}:/${encodePath(prefix)}:/children?$select=name,lastModifiedDateTime,file,folder`
     : `${APPROOT}/children?$select=name,lastModifiedDateTime,file,folder`
-  const out = []
   let nextUrl = firstUrl
   while (nextUrl) {
     const res = await fetch(nextUrl, {
       headers: { Authorization: `Bearer ${token}` },
     })
     // A 404 on the very first request means the folder doesn't exist yet.
-    if (res.status === 404 && nextUrl === firstUrl) return []
+    // A folder removed between listings is simply empty.
+    if (res.status === 404 && nextUrl === firstUrl) return
     if (!res.ok) throw new Error(`OneDrive list failed: ${res.status}`)
     const data = await res.json()
     for (const item of data.value || []) {
       const rel = prefix ? `${prefix}/${item.name}` : item.name
+      if (item.name.startsWith('.') || !isSyncedPath(rel)) continue
       if (item.folder) {
-        const children = await listFolderRecursive(token, rel)
-        for (const c of children) out.push(c)
+        folders.push(rel)
       } else if (item.file) {
-        out.push({ name: rel, mtime: new Date(item.lastModifiedDateTime).getTime() })
+        out.push({
+          name: rel,
+          mtime: new Date(item.lastModifiedDateTime).getTime(),
+          hashes: remoteHashesFrom(item.file.hashes),
+        })
       }
     }
     nextUrl = data['@odata.nextLink'] || null
   }
-  return out
 }
 
 async function readRemote(providerConfig, filename) {
@@ -200,7 +259,7 @@ async function writeRemote(providerConfig, filename, contents) {
   })
   if (!res.ok) throw new Error(`OneDrive write failed: ${res.status}`)
   const data = await res.json()
-  return { mtime: new Date(data.lastModifiedDateTime).getTime() }
+  return { mtime: new Date(data.lastModifiedDateTime).getTime(), hashes: remoteHashesFrom(data.file?.hashes) }
 }
 
 async function deleteRemote(providerConfig, filename) {

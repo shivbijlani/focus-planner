@@ -4357,7 +4357,7 @@ const SYNC_LABELS = {
   [TARGET_STATUS.DISCONNECTED]: 'Not backed up',
   [TARGET_STATUS.PENDING]: 'Waiting to back up',
   [TARGET_STATUS.SYNCING]: 'Backing up...',
-  [TARGET_STATUS.SYNCED]: 'Backed up just now',
+  [TARGET_STATUS.SYNCED]: 'Backed up',
   [TARGET_STATUS.RECONNECT_NEEDED]: 'Sign in again to continue backup',
   [TARGET_STATUS.ERROR]: 'Backup failed - try again',
 }
@@ -4382,7 +4382,9 @@ function SyncIndicator({ syncStatus }) {
   // — same "no news is good news" rule as the synced state (task #336).
   if (aggregate === TARGET_STATUS.DISCONNECTED) return null
   const syncClass = aggregate.replace(/[^a-z-]/g, '')
-  const fullLabel = SYNC_LABELS[aggregate] || 'Sync status'
+  const label = SYNC_LABELS[aggregate] || 'Sync status'
+  const fullLabel = syncStatus?.detail ? `${label} ${syncStatus.detail}` : label
+  const progress = aggregate === TARGET_STATUS.SYNCING && syncStatus?.detail?.match(/^(?:Uploading|Downloading) (\d+ of \d+)/)?.[1]
   return (
     <div
       className={`board-sync sync-${syncClass}`}
@@ -4391,7 +4393,7 @@ function SyncIndicator({ syncStatus }) {
       title={fullLabel}
     >
       <span className={`sync-dot ${syncClass}`} aria-hidden="true" />
-      <span className="board-sync-text">{SYNC_SHORT[aggregate] || 'Sync'}</span>
+      <span className="board-sync-text">{SYNC_SHORT[aggregate] || 'Sync'}{progress ? ` ${progress.replace(' of ', '/')}` : ''}</span>
     </div>
   )
 }
@@ -5003,6 +5005,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
                   )}
                 </div>
               </div>}
+              {enabledProviders.has(PROVIDERS.GOOGLE_DRIVE) && googleDrive.detail && <div className="settings-dialog-subtle" role="status">{googleDrive.detail}</div>}
               {enabledProviders.has(PROVIDERS.GOOGLE_DRIVE) && googleDrive.message && <div className="storage-footer-error">{googleDrive.message}</div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && <div className="sync-target-card">
                 <div className="sync-target-main">
@@ -5034,6 +5037,7 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
                   )}
                 </div>
               </div>}
+              {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.detail && <div className="settings-dialog-subtle" role="status">{oneDrive.detail}</div>}
               {enabledProviders.has(PROVIDERS.ONEDRIVE) && oneDrive.message && <div className="storage-footer-error">{oneDrive.message}</div>}
               <div className="storage-footer-note">
                 You can keep using {APP_NAME} without signing in. If you edit offline, backup resumes when you reconnect.

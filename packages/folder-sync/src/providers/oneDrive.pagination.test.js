@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { listFolderRecursive } from './oneDrive.js'
+import { fetch, listFolderRecursive } from './oneDrive.js'
 
 // Regression test for task #371: journals past Microsoft Graph's first
 // `/children` page were silently dropped, so high-ID journals (e.g.
@@ -74,5 +74,48 @@ describe('listFolderRecursive pagination', () => {
     const fetchMock = vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }))
     vi.stubGlobal('fetch', fetchMock)
     expect(await listFolderRecursive('tok', '')).toEqual([])
+  })
+})
+
+describe('OneDrive listing and throttling (#789)', () => {
+  const root = `${APPROOT}/children?$select=name,lastModifiedDateTime,file,folder`
+  const folder = name => `${APPROOT}:/${name}:/children?$select=name,lastModifiedDateTime,file,folder`
+
+  it('returns content hashes, skips dot-folders, and lists folders in parallel', async () => {
+    let active = 0
+    let peak = 0
+    const tree = {
+      [root]: [
+        { name: 'planner.md', file: { hashes: { quickXorHash: 'QX==' } }, lastModifiedDateTime: '2026-01-01T00:00:00Z' },
+        { name: '.playwright-mcp', folder: {} },
+        ...['a', 'b', 'c', 'd'].map(name => ({ name, folder: {} })),
+      ],
+      ...Object.fromEntries(['a', 'b', 'c', 'd'].map(name => [folder(name), [
+        { name: `${name}.md`, file: {}, lastModifiedDateTime: '2026-01-02T00:00:00Z' },
+      ]])),
+    }
+    vi.stubGlobal('fetch', vi.fn(async url => {
+      if (!tree[url]) throw new Error(`unexpected fetch: ${url}`)
+      peak = Math.max(peak, ++active)
+      await new Promise(r => setTimeout(r, 5))
+      active--
+      return jsonResponse({ value: tree[url] })
+    }))
+    const files = await listFolderRecursive('tok', '')
+    expect(files.map(f => f.name).sort()).toEqual(['a/a.md', 'b/b.md', 'c/c.md', 'd/d.md', 'planner.md'])
+    expect(files.find(f => f.name === 'planner.md').hashes).toEqual({ quickXor: 'QX==' })
+    expect(peak).toBeGreaterThan(1)
+  })
+
+  it('absorbs a short Retry-After and surfaces a long one as a transient error', async () => {
+    const throttled = seconds => ({ ok: false, status: 429, headers: { get: h => h === 'Retry-After' ? String(seconds) : null } })
+    const sleep = vi.fn(async () => {})
+    const calls = [throttled(2), jsonResponse({ value: [] })]
+    vi.stubGlobal('fetch', vi.fn(async () => calls.shift()))
+    expect((await fetch('u', {}, { sleep })).status).toBe(200)
+    expect(sleep).toHaveBeenCalledWith(2000)
+
+    vi.stubGlobal('fetch', vi.fn(async () => throttled(90)))
+    await expect(fetch('u', {}, { sleep })).rejects.toMatchObject({ transient: true, retryAfterMs: 90_000 })
   })
 })
