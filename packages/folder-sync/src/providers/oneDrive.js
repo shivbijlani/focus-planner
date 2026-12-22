@@ -253,18 +253,29 @@ async function probeChanges(providerConfig, { deltaLink, ignore = [] } = {}) {
   const skip = new Set(ignore)
   let url = deltaLink || `${APPROOT}/delta?token=latest`
   let changed = !deltaLink
-  for (let pages = 0; url && pages < MAX_DELTA_PAGES; pages++) {
+  const info = { status: 0, pages: 0, items: 0, changes: [] }
+  for (; url && info.pages < MAX_DELTA_PAGES; info.pages++) {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    info.status = res.status
     if (!res.ok) {
       if (res.status === 401 || res.status >= 500) throw new Error(`OneDrive delta failed: ${res.status}`)
-      return { deltaLink: null, changed: true }
+      let code = ''
+      try { code = (await res.json())?.error?.code || '' } catch { /* body is optional */ }
+      return { deltaLink: null, changed: true, info: { ...info, error: code || `HTTP ${res.status}` } }
     }
     const data = await res.json()
-    if (deltaLink && !changed) changed = (data.value || []).some(item => isRemoteChange(item, skip))
-    if (data['@odata.deltaLink']) return { deltaLink: data['@odata.deltaLink'], changed }
+    const value = data.value || []
+    info.items += value.length
+    if (deltaLink) {
+      for (const item of value) {
+        if (isRemoteChange(item, skip) && info.changes.length < 5) info.changes.push(item.name || '(unnamed)')
+      }
+      if (info.changes.length) changed = true
+    }
+    if (data['@odata.deltaLink']) return { deltaLink: data['@odata.deltaLink'], changed, info }
     url = data['@odata.nextLink'] || null
   }
-  return { deltaLink: null, changed: true }
+  return { deltaLink: null, changed: true, info: { ...info, error: 'too many pages' } }
 }
 
 // A delta entry counts as a change unless it is folder bookkeeping, tool output

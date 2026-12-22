@@ -66,6 +66,17 @@ describe('syncStatusEqual', () => {
     expect(status.folders['browser-storage'].targets.onedrive.message).toBe('')
     expect(status.folders['browser-storage'].targets.onedrive.detail).toBe('141 file(s) waiting')
   })
+  it('describes the last check so production can show whether the delta probe worked (#789)', () => {
+    const at = new Date(2026, 11, 22, 15, 5).getTime()
+    engineStatus.current = { state: 'synced', providers: {
+      onedrive: { connected: true, state: 'synced', pending: 0, lastCheck: { at, ms: 420, mode: 'unchanged', probe: { ok: true, status: 200, items: 0, ms: 380 }, uploaded: 0, downloaded: 0, worker: 'sync-3' } },
+    } }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toMatch(/^Last check 3:05.*: 0\.4 s · delta 200 \(0 items, 380 ms\) · no remote changes, listing skipped · ↑0 ↓0 · sync-3$/)
+    engineStatus.current.providers.onedrive.lastCheck = { at, ms: 9100, mode: 'full', why: 'delta refused: invalidRequest', probe: { ok: false, status: 400, error: 'invalidRequest' }, files: 1212, listMs: 8000, uploaded: 1, downloaded: 0, worker: 'sync-3' }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toContain('delta failed: invalidRequest · full listing of 1212 files in 8.0 s (delta refused: invalidRequest) · ↑1 ↓0')
+  })
   it('shows live progress, the next retry, and the last complete backup (#789)', () => {
     const lastSuccess = new Date(2026, 11, 22, 14, 5).getTime()
     engineStatus.current = { state: 'syncing', progress: { provider: 'onedrive', phase: 'downloading', done: 12, total: 40 }, providers: {

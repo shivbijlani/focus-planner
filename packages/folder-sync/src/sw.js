@@ -16,6 +16,8 @@ import { RECORD_CODECS } from './recordCodecs.js'
 import { readLocalSnapshot, commitLocalSnapshot, preserveLocalConflict } from './localReplica.js'
 
 const CHANNEL = 'folder-sync'
+// Shown in Settings so a stale worker is visible in production (#789).
+const WORKER_VERSION = 'sync-3'
 const META_STORE = 'meta'
 
 const PROVIDER_FACTORIES = {
@@ -83,6 +85,7 @@ async function runSync(reason) {
   if (resetPaused) return
   if (inFlight) return inFlight
   followUpScheduled = false
+  const cycleStarted = Date.now()
   inFlight = (async () => {
     // No "syncing" broadcast here: a cycle that only confirms nothing changed
     // must not flip the UI to "Backing up" (#789). reportProgress announces
@@ -170,6 +173,18 @@ async function runSync(reason) {
         if (ps.state === 'synced') await idbSet(META_STORE, lastSuccessKey(p.id), Date.now())
         ps.lastSuccess = (await idbGet(META_STORE, lastSuccessKey(p.id))) || null
         if (ps.retryAt) retryAt = Math.min(retryAt ?? Infinity, ps.retryAt)
+        const ctx = contexts.get(p.id)
+        ps.lastCheck = {
+          at: Date.now(),
+          ms: Date.now() - cycleStarted,
+          reason,
+          worker: WORKER_VERSION,
+          ...(ctx?.listing?.check || { mode: 'skipped', why: ps.error || 'not attempted' }),
+          ...(ctx?.stats || {}),
+          pending: ps.pending,
+          state: ps.state,
+        }
+        await recordCycle(p.id, ps.lastCheck)
       }
       const states = Object.values(providerStatuses).map(s => s.state)
       const overall = states.includes('reconnect-required')
@@ -180,11 +195,32 @@ async function runSync(reason) {
       // A push budget ran out: schedule another cycle to keep draining.
       if (overall === 'syncing' || states.includes('syncing')) scheduleFollowUp()
       else if (retryAt) scheduleFollowUp(Math.max(1000, retryAt - Date.now()))
+    } catch (error) {
+      // Never leave the UI on "Backing up" because a cycle died outside the
+      // per-provider handlers; report it and retry on a backoff (#789).
+      console.error('[folder-sync sw] sync cycle failed:', error)
+      const message = `Backup check failed: ${error?.message || error}`
+      const providers = {}
+      for (const p of currentProviders) {
+        providers[p.id] = { connected: true, state: 'error', error: message, retryAt: await recordFailure(p.id, error).catch(() => null) }
+      }
+      await broadcast({ state: 'error', lastSync: Date.now(), providers, progress: null, reason }).catch(() => {})
+      scheduleFollowUp(30_000)
     } finally {
       inFlight = null
     }
   })()
   return inFlight
+}
+
+// Last 20 cycle summaries per provider, readable in Settings and diagnostics,
+// so a slow or full-listing cycle in production says why (#789).
+const cycleLogKey = id => `cycle-log:${id}`
+async function recordCycle(providerId, entry) {
+  const log = (await idbGet(META_STORE, cycleLogKey(providerId))) || []
+  log.push(entry)
+  await idbSet(META_STORE, cycleLogKey(providerId), log.slice(-20))
+  diag('folder-sync.sw', 'cycle', { provider: providerId, ...entry, probe: entry.probe && { ...entry.probe } })
 }
 
 let followUpScheduled = false
@@ -349,6 +385,7 @@ async function pushProvider(rawProvider) {
     isSidecar: isSidecarPath,
   })
   await setPending(provider.id, pending)
+  const stats = { queued: pending.length, uploaded: 0, deleted: 0, downloaded: 0 }
   await reportProgress(provider.id, 'uploading', 0, pending.length)
   const startedAt = Date.now()
   let complete = true
@@ -403,6 +440,7 @@ async function pushProvider(rawProvider) {
     if (action === 'write' && !remoteNames.has(name) && isAlternateBoard(name)) action = 'skip'
     try {
       if (action === 'delete') {
+        stats.deleted++
         await provider.deleteRemote(provider, name)
         await clearRemoteMtime(provider.id, name)
         remoteNames.delete(name)
@@ -419,6 +457,7 @@ async function pushProvider(rawProvider) {
           await setRemoteMtime(provider.id, name, listed.mtime)
           await setRemoteSum(provider.id, name, sum)
         } else {
+          stats.uploaded++
           const res = await provider.writeRemote(provider, name, localContent)
           await setRemoteMtime(provider.id, name, res.mtime)
           await setRemoteSum(provider.id, name, sum)
@@ -435,7 +474,7 @@ async function pushProvider(rawProvider) {
     // cloud copy intact; the pull step below downloads it (cloud wins).
     await done()
   }
-  return { provider, remoteList, remoteNames, remoteByName, complete, listed: listing.listed, listing, selfChanges }
+  return { provider, remoteList, remoteNames, remoteByName, complete, listed: listing.listed, listing, selfChanges, stats }
 }
 
 // Full listing only when needed (#789): first contact, after reset or a
@@ -449,17 +488,29 @@ async function listOrReuse(provider) {
   const usable = manifest && Array.isArray(manifest.items) && manifest.deltaLink &&
     Date.now() - manifest.listedAt < FULL_LIST_MAX_AGE_MS
   let deltaLink = null
+  const check = { mode: 'full', why: '' }
+  if (!manifest) check.why = 'no manifest'
+  else if (!Array.isArray(manifest.items)) check.why = 'corrupt manifest'
+  else if (!manifest.deltaLink) check.why = 'no change link'
+  else if (!usable) check.why = 'manifest older than 6 h'
   if (provider.probeChanges) {
     await reportProgress(provider.id, 'checking')
+    const started = Date.now()
     const probe = await provider.probeChanges(provider, usable ? { deltaLink: manifest.deltaLink, ignore: manifest.self || [] } : {})
+    check.probe = { ...(probe.info || {}), ms: Date.now() - started, ok: !!probe.deltaLink }
     if (usable && probe.deltaLink && !probe.changed) {
-      return { items: manifest.items, deltaLink: probe.deltaLink, listedAt: manifest.listedAt, listed: false }
+      check.mode = 'unchanged'
+      return { items: manifest.items, deltaLink: probe.deltaLink, listedAt: manifest.listedAt, listed: false, check }
     }
+    if (usable) check.why = probe.deltaLink ? `remote changed: ${(probe.info?.changes || []).join(', ')}` : `delta refused: ${probe.info?.error || 'unknown'}`
     deltaLink = probe.deltaLink
-  }
+  } else check.why = check.why || 'provider has no change feed'
   await reportProgress(provider.id, 'listing')
+  const started = Date.now()
   const items = (await provider.listRemote(provider)).filter(item => isSyncedPath(item.name))
-  return { items, deltaLink, listedAt: Date.now(), listed: true }
+  check.listMs = Date.now() - started
+  check.files = items.length
+  return { items, deltaLink, listedAt: Date.now(), listed: true, check }
 }
 
 // Persist what this cycle learned. An incomplete pull, or downloads that failed,
@@ -544,6 +595,7 @@ async function pullProvider(_provider, context, reconcileDeletes = false) {
     downloads.push(item)
   }
 
+  context.stats.downloaded = downloads.length
   await reportProgress(provider.id, 'downloading', 0, downloads.length)
   let outOfBudget = false
   await runPool(downloads, PULL_CONCURRENCY, async (item) => {

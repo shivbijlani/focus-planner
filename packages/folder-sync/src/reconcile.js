@@ -325,7 +325,7 @@ export function syncStateKeysForProvider(keys, providerId) {
   for (const k of keys || []) {
     if (typeof k === 'string' && k.startsWith(sumPrefix)) out.push(k)
     if (k === pendingKey(providerId) || k === seededKey(providerId)) out.push(k)
-    if ([`manifest:${providerId}`, `backoff:${providerId}`, `stuck:${providerId}`, `last-success:${providerId}`].includes(k)) out.push(k)
+    if ([`manifest:${providerId}`, `backoff:${providerId}`, `stuck:${providerId}`, `last-success:${providerId}`, `cycle-log:${providerId}`].includes(k)) out.push(k)
   }
   return out
 }

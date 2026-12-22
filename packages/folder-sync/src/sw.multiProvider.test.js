@@ -808,6 +808,19 @@ describe('remote change probe (#789)', () => {
     expect(cloud.lists).toBe(2)
   })
 
+  it('records why each cycle listed or skipped, for production diagnosis', async () => {
+    const cloud = clouds.get('onedrive')
+    await connected(cloud)
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'unchanged', worker: 'sync-3', uploaded: 0, downloaded: 0 })
+    cloud.expireDelta = true
+    await cycle(['onedrive'])
+    expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'full', files: 2 })
+    expect(statuses.at(-1).providers.onedrive.lastCheck.why).toContain('delta refused')
+    const log = await idbGet('meta', 'cycle-log:onedrive')
+    expect(log.map(entry => entry.mode).slice(-2)).toEqual(['unchanged', 'full'])
+  })
+
   it('falls back to a full listing when the change link expires or the manifest is stale', async () => {
     const cloud = clouds.get('onedrive')
     await connected(cloud)
