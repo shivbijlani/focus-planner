@@ -55,16 +55,46 @@ import { journalFilePresentation } from './fileTreePresentation.js'
 import { useTaskBriefing } from './taskBriefing.js'
 import {
   PIP_TIMER_PREFERENCES_KEY,
-  advanceTimerToNow,
+  PIP_TIMER_STATE_PREFIX,
   normalizeTimerSettings,
   normalizeTimerState,
   pauseTimer,
+  recoverInterruptedTimers,
   resetTimer,
   skipTimerPhase,
   startTimer,
+  tickTimer,
   timerDurationMs,
   timerRemainingMs,
 } from './pipTimer.js'
+import TimeReport from './TimeReport.jsx'
+import { createTimeLogRecorder, getDeviceId } from './timeLog.js'
+import { TIME_REPORT_VIEW } from './timeReport.js'
+
+let timeLogRecorder = null
+// One recorder per page: its queue serializes every write of this device's time log.
+function getTimeLogRecorder() {
+  if (!timeLogRecorder) {
+    timeLogRecorder = createTimeLogRecorder({
+      storage,
+      deviceId: getDeviceId(window.localStorage),
+      localStorage: window.localStorage,
+    })
+  }
+  return timeLogRecorder
+}
+
+const flushTimeLog = () => getTimeLogRecorder().flushPending()
+
+// Picks up what the last session left behind: time queued but never saved, and timers whose
+// window closed without pausing them.
+function recoverTimeLog() {
+  const recorder = getTimeLogRecorder()
+  for (const { task, segments } of recoverInterruptedTimers(window.localStorage)) {
+  recorder.record(segments, task).catch(() => {})
+  }
+  return recorder.flushPending().catch(() => {})
+}
 
 // Docs' task chip / 📔 link opens the planner at `#journal=<id>` (plans/docs-app-design.md §3).
 // Captured once at load: init can run more than once (StrictMode, source switches), and the
@@ -1840,6 +1870,7 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
     const style = pipWindow.document.createElement('style')
     style.textContent = `
       * { box-sizing: border-box; margin: 0; padding: 0; }
+      [hidden] { display: none !important; }
       body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         background: #1a1a2e; color: #e2e8f0; padding: 16px; overflow-y: auto; cursor: default; }
       body::after { content: "Double-click to open journal"; position: fixed; bottom: 6px; left: 0; right: 0;
@@ -1959,29 +1990,34 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
     })
 
     const taskKey = encodeURIComponent(String(taskId || journalPath || taskName || 'untitled'))
-    const stateKey = `focus-planner:pip-timer:task:${taskKey}`
+    const stateKey = `${PIP_TIMER_STATE_PREFIX}${taskKey}`
+    const task = { id: taskId, title: taskName, priority }
+    // The main window's storage outlives this window, so the timer can save as it closes.
     const readStoredValue = (key) => {
       try {
-        return JSON.parse(pipWindow.localStorage.getItem(key) || 'null')
+        return JSON.parse(window.localStorage.getItem(key) || 'null')
       } catch {
         return null
       }
     }
     const writeStoredValue = (key, value) => {
       try {
-        pipWindow.localStorage.setItem(key, JSON.stringify(value))
+        window.localStorage.setItem(key, JSON.stringify(value))
       } catch {
         // The timer remains usable if browser storage is unavailable or full.
       }
     }
+    // Every stretch of timer time goes to the synced time log, which feeds the Time report.
+    const logSegments = (segments) => {
+      if (segments.length > 0) getTimeLogRecorder().record(segments, task).catch(() => {})
+    }
 
     let timerSettings = normalizeTimerSettings(readStoredValue(PIP_TIMER_PREFERENCES_KEY))
-    const restoredState = normalizeTimerState(readStoredValue(stateKey), timerSettings)
-    let timerState = advanceTimerToNow(restoredState, timerSettings)
-    const timerCaughtUp = timerState !== restoredState
+    let timerState = normalizeTimerState(readStoredValue(stateKey), timerSettings)
     let timerInterval = null
     let completionTimeout = null
     let audioContext = null
+    let lastSavedAt = 0
     const phaseLabels = { focus: 'Focus', break: 'Break', longBreak: 'Long break' }
     const timeLabel = timerPanel.querySelector('.pip-timer-time')
     const phaseLabel = timerPanel.querySelector('.pip-timer-phase')
@@ -1994,8 +2030,10 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
     const skipButton = timerPanel.querySelector('.pip-skip')
     const presetButtons = [...timerPanel.querySelectorAll('.pip-preset')]
 
-    const saveState = () => writeStoredValue(stateKey, timerState)
-    if (timerCaughtUp) saveState()
+    const saveState = () => {
+      lastSavedAt = Date.now()
+      writeStoredValue(stateKey, { ...timerState, task })
+    }
     const renderTimer = (now = Date.now()) => {
       const remainingMs = timerRemainingMs(timerState, now)
       const duration = timerDurationMs(timerState.phase, timerSettings)
@@ -2025,115 +2063,141 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
         button.setAttribute('aria-pressed', String(selected))
         button.disabled = timerState.status === 'running'
       })
+      // In sticky-note view a running timer stays visible on the toggle that brings the timer back.
+      if (timerPanel.hidden) {
+        const running = timerState.status === 'running'
+        const toggleText = running ? `Focus timer · ${minutes}:${seconds} left` : 'Focus timer'
+        const toggleLabel = running
+          ? `Turn on focus timer mode. The ${phaseLabels[timerState.phase].toLowerCase()} phase is running`
+          : 'Turn on focus timer mode'
+        // Only touch what changed, so a focused button isn't re-announced every second.
+        if (modeToggle.textContent !== toggleText) modeToggle.textContent = toggleText
+        if (modeToggle.getAttribute('aria-label') !== toggleLabel) modeToggle.setAttribute('aria-label', toggleLabel)
+      }
+    }
+    const playChime = () => {
+      try {
+        if (!audioContext) {
+          const AudioContext = pipWindow.AudioContext || pipWindow.webkitAudioContext
+          if (AudioContext) audioContext = new AudioContext()
+        }
+        if (audioContext?.state === 'suspended') audioContext.resume()?.catch(() => {})
+        if (audioContext) {
+          const oscillator = audioContext.createOscillator()
+          const gain = audioContext.createGain()
+          oscillator.frequency.value = 660
+          gain.gain.setValueAtTime(0.08, audioContext.currentTime)
+          gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.22)
+          oscillator.connect(gain)
+          gain.connect(audioContext.destination)
+          oscillator.start()
+          oscillator.stop(audioContext.currentTime + 0.22)
+        }
+      } catch {
+        // Visual phase feedback remains available when Web Audio is blocked.
+      }
+    }
+    const stopTicker = () => {
+      if (!timerInterval) return
+      pipWindow.clearInterval(timerInterval)
+      timerInterval = null
+    }
+    // One heartbeat: finish any phase whose deadline passed, notice a long gap (sleep) and keep the
+    // log and saved state current. Runs whenever the timer is running, in either view.
+    const tick = () => {
+      const previousPhase = timerState.phase
+      const previousCompleted = timerState.completedSessions
+      const result = tickTimer(timerState, timerSettings)
+      timerState = result.state
+      logSegments(result.segments)
+      if (result.interrupted) {
+        completionMessage.textContent = 'Paused: this window was closed or the device was asleep. Press Resume to continue.'
+        saveState()
+      } else if (timerState.phase !== previousPhase || timerState.completedSessions !== previousCompleted) {
+        completionMessage.textContent = `${phaseLabels[previousPhase]} complete — ${phaseLabels[timerState.phase].toLowerCase()} time.`
+        if (completionTimeout) pipWindow.clearTimeout(completionTimeout)
+        completionTimeout = pipWindow.setTimeout(() => { completionMessage.textContent = '' }, 5000)
+        playChime()
+        saveState()
+      } else if (timerState.status === 'running' && Date.now() - lastSavedAt >= 5000) {
+        saveState()
+      }
+      renderTimer()
+      if (timerState.status !== 'running') stopTicker()
     }
     const startTicker = () => {
-      if (timerInterval) return
-      timerInterval = pipWindow.setInterval(() => {
-        const previousPhase = timerState.phase
-        const previousCompleted = timerState.completedSessions
-        timerState = advanceTimerToNow(timerState, timerSettings)
-        if (timerState.phase !== previousPhase || timerState.completedSessions !== previousCompleted) {
-          completionMessage.textContent = `${phaseLabels[previousPhase]} complete — ${phaseLabels[timerState.phase].toLowerCase()} time.`
-          if (completionTimeout) pipWindow.clearTimeout(completionTimeout)
-          completionTimeout = pipWindow.setTimeout(() => { completionMessage.textContent = '' }, 5000)
-          try {
-            if (!audioContext) {
-              const AudioContext = pipWindow.AudioContext || pipWindow.webkitAudioContext
-              if (AudioContext) audioContext = new AudioContext()
-            }
-            if (audioContext?.state === 'suspended') audioContext.resume()?.catch(() => {})
-            if (audioContext) {
-              const oscillator = audioContext.createOscillator()
-              const gain = audioContext.createGain()
-              oscillator.frequency.value = 660
-              gain.gain.setValueAtTime(0.08, audioContext.currentTime)
-              gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.22)
-              oscillator.connect(gain)
-              gain.connect(audioContext.destination)
-              oscillator.start()
-              oscillator.stop(audioContext.currentTime + 0.22)
-            }
-          } catch {
-            // Visual phase feedback remains available when Web Audio is blocked.
-          }
-          saveState()
-        }
-        renderTimer()
-        if (timerState.status !== 'running') {
-          pipWindow.clearInterval(timerInterval)
-          timerInterval = null
-        }
-      }, 250)
+      if (!timerInterval) timerInterval = pipWindow.setInterval(tick, 250)
     }
     const persistAndRender = () => {
       saveState()
       renderTimer()
-      if (timerState.status === 'running' && !timerPanel.hidden) startTicker()
-      else if (timerInterval) {
-        pipWindow.clearInterval(timerInterval)
-        timerInterval = null
-      }
+      if (timerState.status === 'running') startTicker()
+      else stopTicker()
+    }
+    const applyChange = ({ state, segments }) => {
+      timerState = state
+      logSegments(segments)
+      completionMessage.textContent = ''
     }
 
     modeToggle.addEventListener('click', () => {
       const showTimer = timerPanel.hidden
       timerPanel.hidden = !showTimer
-      stickyContent.hidden = showTimer
+      // The journal todos stay visible below the timer; only the header gives way to the plain title.
       modeToggle.textContent = showTimer ? 'Sticky note' : 'Focus timer'
       modeToggle.setAttribute('aria-label', showTimer ? 'Turn off focus timer mode' : 'Turn on focus timer mode')
       modeToggle.setAttribute('aria-pressed', String(showTimer))
       header.hidden = showTimer
       focusTaskTitle.hidden = !showTimer
-      if (showTimer) {
-        timerState = advanceTimerToNow(timerState, timerSettings)
-        saveState()
-        renderTimer()
-        if (timerState.status === 'running') startTicker()
-      } else if (timerInterval) {
-        pipWindow.clearInterval(timerInterval)
-        timerInterval = null
-      }
+      if (showTimer) tick()
+      else renderTimer()
     })
 
     startButton.addEventListener('click', () => {
-      if (timerState.status === 'running') timerState = pauseTimer(timerState, timerSettings)
-      else {
-        timerState = advanceTimerToNow(timerState, timerSettings)
-        timerState = startTimer(timerState)
-      }
+      applyChange(timerState.status === 'running'
+        ? pauseTimer(timerState, timerSettings)
+        : { state: startTimer(timerState), segments: [] })
       persistAndRender()
     })
     resetButton.addEventListener('click', () => {
-      timerState = resetTimer(timerSettings)
-      completionMessage.textContent = ''
+      applyChange(resetTimer(timerState, timerSettings))
       persistAndRender()
     })
     skipButton.addEventListener('click', () => {
-      timerState = skipTimerPhase(timerState, timerSettings)
-      completionMessage.textContent = ''
+      applyChange(skipTimerPhase(timerState, timerSettings))
       persistAndRender()
     })
     presetButtons.forEach((button) => {
       button.addEventListener('click', () => {
+        const paused = pauseTimer(timerState, timerSettings)
         timerSettings = normalizeTimerSettings({
           focusMinutes: Number(button.dataset.preset),
           breakMinutes: Number(button.dataset.preset) === 50 ? 10 : 5,
         })
-        timerState = {
-          ...timerState,
-          remainingMs: timerDurationMs(timerState.phase, timerSettings),
-          deadline: null,
-          status: timerState.status === 'running' ? 'paused' : timerState.status,
-        }
+        applyChange({
+          state: {
+            ...paused.state,
+            remainingMs: timerDurationMs(paused.state.phase, timerSettings),
+            deadline: null,
+          },
+          segments: paused.segments,
+        })
         writeStoredValue(PIP_TIMER_PREFERENCES_KEY, timerSettings)
         persistAndRender()
       })
     })
 
+    // Opening restores the saved timer; a timer left running by a window that vanished is paused
+    // where it was last seen rather than credited with the time since.
+    tick()
     renderTimer()
+    if (timerState.status === 'running') startTicker()
     pipWindow.addEventListener('pagehide', () => {
-      if (timerInterval) pipWindow.clearInterval(timerInterval)
+      stopTicker()
       if (completionTimeout) pipWindow.clearTimeout(completionTimeout)
+      // The timer lives in this window, so closing it pauses the timer and logs what ran.
+      applyChange(pauseTimer(timerState, timerSettings))
+      if (timerState.status !== 'idle' || lastSavedAt) saveState()
       if (audioContext?.state !== 'closed') audioContext?.close()
     }, { once: true })
 
@@ -4460,7 +4524,7 @@ function SettingsSectionTitle({ id, label, collapsed, onToggle, className = '' }
   )
 }
 
-function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onShowClutter }) {
+function StorageFooter({ syncStatus, onDataChanged, onOpenFile, timeReportActive, showClutter, onShowClutter }) {
   const [open, setOpen] = useState(false)
   const [tourOpen, setTourOpen] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
@@ -4770,6 +4834,15 @@ function StorageFooter({ syncStatus, onDataChanged, onOpenFile, showClutter, onS
             labelClassName="storage-footer-label"
           />
         )}
+        <button
+          className={`storage-footer-toggle${timeReportActive ? ' is-active' : ''}`}
+          onClick={() => onOpenFile?.(TIME_REPORT_VIEW)}
+          title="See how your focus time was spent"
+          aria-current={timeReportActive ? 'page' : undefined}
+        >
+          <span className="storage-footer-icon" aria-hidden="true">⏱</span>
+          <span className="storage-footer-label">Time report</span>
+        </button>
         <button
           className="storage-footer-toggle"
           onClick={() => setTourOpen(true)}
@@ -5225,6 +5298,12 @@ function App() {
     selectedFileRef.current = target
     setSidebarOpen(false)
 
+    // The Time report is a view, not a file: nothing to read.
+    if (target === TIME_REPORT_VIEW) {
+      setContent('')
+      return
+    }
+
     try {
       const text = await storage.read(target)
       if (target === PLAN_FILE) {
@@ -5281,6 +5360,7 @@ function App() {
     setFolderName(storage.folderName())
     setStorageProvider(providerId)
     setAppState('ready')
+    recoverTimeLog()
     const deepTask = pendingJournalDeepLink
     if (deepTask != null) {
       if (journalDeepLink(window.location.hash) != null) {
@@ -5555,6 +5635,7 @@ function App() {
   const isCompletedPlan = localPath === COMPLETED_FILE
   const isAgentSettingsFile = localPath === AI_SETTINGS_FILE
   const isAgentGateFile = localPath === AGENT_GATE_FILE
+  const isTimeReport = localPath === TIME_REPORT_VIEW
   const isJournal = !isFocusPlan && !isCompletedPlan &&
     /(^|\/)journal\//.test(localPath) && localPath.endsWith('.md')
 
@@ -5584,6 +5665,7 @@ function App() {
           syncStatus={syncStatus}
           onDataChanged={loadFiles}
           onOpenFile={handleSelectFile}
+          timeReportActive={isTimeReport}
           showClutter={showClutter}
           onShowClutter={changeShowClutter}
         />
@@ -5653,7 +5735,7 @@ function App() {
               </button>
             )
           })()}
-          {selectedFile && <span className="mobile-file-name">{selectedFile.replace(/.*\//, '')}</span>}
+          {selectedFile && <span className="mobile-file-name">{isTimeReport ? 'Time report' : selectedFile.replace(/.*\//, '')}</span>}
           {isFocusPlan && (
             <div className="mobile-board-search is-expanded">
               <span className="board-search-icon" aria-hidden="true">🔍</span>
@@ -5684,13 +5766,15 @@ function App() {
             </div>
           )}
         </div>
-        {mission && !isJournal && !isFocusPlan && !isAgentSettingsFile && !isAgentGateFile && (
+        {mission && !isJournal && !isFocusPlan && !isAgentSettingsFile && !isAgentGateFile && !isTimeReport && (
           <div className="mission-banner" role="note" aria-label="Mission statement">
             <span className="mission-banner-icon" aria-hidden="true">✦</span>
             <p className="mission-banner-text">{mission}</p>
           </div>
         )}
-        {isAgentSettingsFile ? (
+        {isTimeReport ? (
+          <TimeReport storage={storage} beforeLoad={flushTimeLog} />
+        ) : isAgentSettingsFile ? (
           <AgentSettingsEditor
             activeSourceId={getActiveSourceId()}
             onSaved={(text) => {
