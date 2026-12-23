@@ -86,6 +86,27 @@ describe('engine: local writes and the mirror replay share one lane (#826)', () 
     expect(postMessage).not.toHaveBeenCalled()
   })
 
+  it('updates a sync worker left over from an earlier deploy as soon as it reports (#789)', async () => {
+    let channel
+    vi.stubGlobal('BroadcastChannel', class { constructor() { channel = this } })
+    const update = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { serviceWorker: {
+      addEventListener() {},
+      getRegistrations: async () => [{ scope: 'https://planner.test/folder-sync/', active: { postMessage() {} }, update }],
+    } })
+    vi.stubGlobal('localStorage', { getItem: () => '["onedrive"]' })
+    const { WORKER_VERSION } = await import('./workerVersion.js')
+    createSyncEngine({ localAdapter: adapter(), providers: [{ id: 'onedrive', clientId: 'test' }], redirectUri: '' })
+    channel.onmessage({ data: { type: 'status', status: { state: 'synced', lastSync: 1, worker: WORKER_VERSION } } })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(update).not.toHaveBeenCalled()
+    // Workers before the version stamp send no `worker` at all.
+    channel.onmessage({ data: { type: 'status', status: { state: 'syncing', lastSync: 2 } } })
+    channel.onmessage({ data: { type: 'status', status: { state: 'syncing', lastSync: 3 } } })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(update).toHaveBeenCalledTimes(1)
+  })
+
   it('a replay that fires mid-write cannot restore the old content', async () => {
     const local = adapter()
     local.files.set('planner.md', 'OLD')

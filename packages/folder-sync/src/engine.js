@@ -10,6 +10,7 @@ import { idbGet, idbKeys, idbDel } from './idb.js'
 import { isConsumerVisibleMirrorPath, syncStateKeysForProvider, planMirrorSync } from './reconcile.js'
 import { diag } from '../../diagnostics/src/index.js'
 import { readLocalSnapshot, saveLocalReplica, readAppliedContent, rememberAppliedContent } from './localReplica.js'
+import { WORKER_VERSION } from './workerVersion.js'
 
 const CHANNEL = 'folder-sync'
 const META_STORE = 'meta'
@@ -98,6 +99,7 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     lastSync: null,
     error: null,
     providers: {}, // providerId -> { connected, state, error }
+    expectedWorker: WORKER_VERSION,
   }
   let resolveLocalReady
   const localReady = new Promise(resolve => { resolveLocalReady = resolve })
@@ -115,8 +117,9 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     bc.onmessage = (evt) => {
       if (!evt.data || evt.data.type !== 'status') return
       const prev = status
-      status = { ...status, ...evt.data.status }
+      status = { ...status, ...evt.data.status, expectedWorker: WORKER_VERSION }
       emit()
+      if (evt.data.status?.worker !== WORKER_VERSION) updateStaleWorker().catch(() => {})
       maybeAutoReconnect()
       // A sync cycle just reported back (it carries a lastSync timestamp). The
       // SW pulls remote changes into the IDB mirror and relies on a live
@@ -249,6 +252,19 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     } catch (error) { reportLocalError(error) } finally {
       reconcilingMirror = false
     }
+  }
+
+  // A browser only re-checks a service worker on navigations inside its scope,
+  // and nothing navigates into /folder-sync/, so after a deploy the old sync
+  // worker kept running behind the new UI (#789). When a broadcast comes from a
+  // worker built from different code, fetch the new one (at most once a minute);
+  // it activates immediately via skipWaiting/clients.claim.
+  let lastWorkerUpdate = 0
+  async function updateStaleWorker() {
+    if (Date.now() - lastWorkerUpdate < 60_000) return
+    lastWorkerUpdate = Date.now()
+    const reg = await getSyncSwRegistration()
+    await reg?.update?.()
   }
 
   async function getSyncSwRegistration() {

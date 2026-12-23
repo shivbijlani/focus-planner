@@ -139,6 +139,17 @@ off, honouring Retry-After or doubling from 5 seconds up to 5 minutes, and
 back of the list so the rest still back up. After three failures the file is
 reported by name as stuck. Status shows live progress ("Uploading 12 of 40"),
 files waiting, the next retry, and the time of the last complete backup.
+Queued files whose bytes match the last listing's hash are dropped before they
+are counted, so a reload does not show hundreds of unchanged files waiting.
+
+Settings always shows one line about the last sync check: how long it took,
+what the delta probe returned, whether a full listing ran and why, the files
+moved, and the sync worker's version. It does not depend on Diagnostics. A
+browser re-checks a service worker only on navigations inside its scope, and
+nothing navigates into `/folder-sync/`. So the app asks for a worker update on
+every load, and the worker stamps its version on every status message. When
+that version differs from the page's build, the page forces an update and
+Settings says the worker is out of date until the new one reports.
 
 A queued file that was synced before and has since disappeared from the cloud
 was deleted there after it was queued. It is not re-uploaded unless its local
