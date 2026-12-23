@@ -77,6 +77,17 @@ describe('syncStatusEqual', () => {
     expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
       .toContain('delta failed: invalidRequest · full listing of 1212 files in 8.0 s (delta refused: invalidRequest) · ↑1 ↓0')
   })
+  it('always shows which sync worker is running, and flags one left over from an older deploy (#789)', () => {
+    engineStatus.current = { state: 'idle', expectedWorker: 'sync-4', providers: { onedrive: { connected: true, state: 'idle' } } }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toBe('No sync check recorded yet · worker not reported yet')
+    engineStatus.current = { state: 'syncing', worker: 'sync-3', expectedWorker: 'sync-4', providers: { onedrive: { connected: true, state: 'syncing', pending: 172 } } }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toBe('Sync worker sync-3 is out of date (this build needs sync-4); updating')
+    engineStatus.current = { state: 'synced', worker: 'sync-4', expectedWorker: 'sync-4', providers: { onedrive: { connected: true, state: 'synced', pending: 0 } } }
+    expect(getSyncStatus().folders['browser-storage'].targets.onedrive.check)
+      .toBe('No sync check recorded yet · sync-4')
+  })
   it('shows live progress, the next retry, and the last complete backup (#789)', () => {
     const lastSuccess = new Date(2026, 11, 22, 14, 5).getTime()
     engineStatus.current = { state: 'syncing', progress: { provider: 'onedrive', phase: 'downloading', done: 12, total: 40 }, providers: {

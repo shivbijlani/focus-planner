@@ -173,8 +173,12 @@ function targetDetail(p, s, id) {
 
 // One line describing the last sync check, for verifying production behaviour:
 // whether the cloud change probe worked, or why a full listing ran (#789).
-export function describeCheck(c) {
-  if (!c) return ''
+export function describeCheck(c, s) {
+  const running = s?.worker
+  if (running && s?.expectedWorker && running !== s.expectedWorker) {
+    return `Sync worker ${running} is out of date (this build needs ${s.expectedWorker}); updating`
+  }
+  if (!c) return `No sync check recorded yet · ${running || 'worker not reported yet'}`
   const secs = `${(c.ms / 1000).toFixed(1)} s`
   const probe = c.probe
     ? (c.probe.ok ? `delta ${c.probe.status} (${c.probe.items} item${c.probe.items === 1 ? '' : 's'}, ${c.probe.ms} ms)` : `delta failed: ${c.probe.error || c.probe.status}`)
@@ -197,7 +201,7 @@ function mapEngineStatus(s) {
       status: mapTargetStatus(p, s?.state),
       message: p?.error || s?.error || '',
       detail: targetDetail(p, s, id),
-      check: describeCheck(p?.lastCheck),
+      check: p?.connected ? describeCheck(p?.lastCheck, s) : '',
     }
   }
   const statuses = Object.values(targets).map(t => t.status)
@@ -326,6 +330,12 @@ export async function registerSyncWorker() {
     // Diagnostics and sync behavior live in imported modules. Bypass the HTTP
     // cache during update checks so a deployment cannot strand an older graph.
     updateViaCache: 'none',
+  }).then(reg => {
+    // register() with an unchanged URL never re-checks the script, and nothing
+    // navigates into /folder-sync/, so check for a new sync worker on every app
+    // load; a deploy must not leave the previous worker running (#789).
+    reg?.update?.().catch(() => {})
+    return reg
   })
 }
 
