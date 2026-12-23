@@ -588,6 +588,22 @@ describe('incremental backup (#789)', () => {
     expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
   })
 
+  it('a reload that re-queues pre-checksum files does not count or plan them as uploads (#789)', async () => {
+    const cloud = clouds.get('onedrive')
+    cloud.hashes = true
+    const names = journals(172)
+    await syncedWith(cloud, names)
+    await cycle(['onedrive']) // builds the listing manifest
+    for (const name of names) await idbDel('meta', `rsum:onedrive:${name}`)
+    for (const name of names) await enqueue(name)
+    statuses.length = 0
+    await cycle(['onedrive'])
+    const uploads = statuses.filter(s => s.progress?.phase === 'uploading').map(s => s.progress.total)
+    expect(Math.max(0, ...uploads)).toBe(0)
+    expect(cloud.writes).toEqual([])
+    expect(statuses.at(-1)).toMatchObject({ state: 'synced', providers: { onedrive: { pending: 0 } } })
+  })
+
   it('does not download files whose cloud timestamp moved but whose content did not', async () => {
     const cloud = clouds.get('onedrive')
     cloud.hashes = true
@@ -812,7 +828,7 @@ describe('remote change probe (#789)', () => {
     const cloud = clouds.get('onedrive')
     await connected(cloud)
     await cycle(['onedrive'])
-    expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'unchanged', worker: 'sync-3', uploaded: 0, downloaded: 0 })
+    expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'unchanged', worker: 'sync-4', uploaded: 0, downloaded: 0 })
     cloud.expireDelta = true
     await cycle(['onedrive'])
     expect(statuses.at(-1).providers.onedrive.lastCheck).toMatchObject({ mode: 'full', files: 2 })

@@ -13,11 +13,10 @@ import { oneDriveProvider } from './providers/oneDrive.js'
 import { googleDriveProvider } from './providers/googleDrive.js'
 import { mockProvider } from './providers/mock.js'
 import { RECORD_CODECS } from './recordCodecs.js'
+import { WORKER_VERSION } from './workerVersion.js'
 import { readLocalSnapshot, commitLocalSnapshot, preserveLocalConflict } from './localReplica.js'
 
 const CHANNEL = 'folder-sync'
-// Shown in Settings so a stale worker is visible in production (#789).
-const WORKER_VERSION = 'sync-3'
 const META_STORE = 'meta'
 
 const PROVIDER_FACTORIES = {
@@ -885,11 +884,22 @@ async function fanOutQueue(providers) {
 // out for other targets) inflates "N pending" and the upload backlog (#875).
 async function dropInSync(providerId, names) {
   const out = []
+  let manifest
   for (const name of names) {
     if (!RECORD_CODECS[name] && !isSidecarPath(name) && await getRemoteMtime(providerId, name)) {
       const stored = await getRemoteSum(providerId, name)
-      const content = stored && await readLocal(name)
-      if (content != null && stored === await contentSum(content)) continue
+      const content = await readLocal(name)
+      if (content != null && stored && stored === await contentSum(content)) continue
+      // Files synced before checksums were stored (#789): the cloud's own content
+      // hash from the last listing proves they are already backed up.
+      if (content != null && !stored) {
+        manifest ??= new Map(((await idbGet(META_STORE, manifestKey(providerId)))?.items || []).map(i => [i.name, i]))
+        const listed = manifest.get(name)
+        if (listed?.hashes && await matchesRemoteHash(content, listed.hashes)) {
+          await setRemoteSum(providerId, name, await contentSum(content))
+          continue
+        }
+      }
     }
     out.push(name)
   }
@@ -898,6 +908,6 @@ async function dropInSync(providerId, names) {
 
 async function broadcast(partial) {
   const bc = new BroadcastChannel(CHANNEL)
-  bc.postMessage({ type: 'status', status: partial })
+  bc.postMessage({ type: 'status', status: { ...partial, worker: WORKER_VERSION } })
   bc.close()
 }
