@@ -32,6 +32,18 @@ original filenames, remain independently accessible, and keep their contents
 and links; these labels do not rename, combine, or remove any files. A Docs
 primary remains a separate link from the Markdown briefing.
 
+## Focus timer
+
+Open **Focus** from the Planner sidebar or at `/focus/`. Search for a task by
+name or ID, select it, and start a focus timer. Focus, short break, and long
+break durations can be changed before starting; a running timer can be paused
+or reset. The countdown survives a reload in the same browser. Completed focus
+sessions are stored in the active planner source as individual
+`focus/sessions/<id>.json` files, with the task, start, end, and focused
+duration for a future report. Breaks and discarded sessions are not recorded.
+The open page chimes at completion when browser audio is available. Closing or
+reloading it can prevent the chime; reopening it still restores the countdown.
+
 ## Native Docs agent reviews
 
 Native Docs is enabled only when the planner folder already has `docs/index.json`.

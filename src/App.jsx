@@ -5607,6 +5607,7 @@ function App() {
           />
         </div>
         <a className="file sidebar-docs-link" href={docsAppHref()}>📄 Docs</a>
+        <a className="file sidebar-docs-link" href={`${import.meta.env.BASE_URL}focus/`}>⏱ Focus</a>
         <StorageFooter
           folderName={folderName}
           syncStatus={syncStatus}
