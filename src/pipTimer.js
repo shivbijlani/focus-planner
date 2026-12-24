@@ -4,6 +4,14 @@ const PHASES = new Set(['focus', 'break', 'longBreak'])
 const STATUSES = new Set(['idle', 'paused', 'running'])
 const MAX_CATCH_UP_TRANSITIONS = 10000
 
+export function supportsTaskPiP() {
+  return typeof window.documentPictureInPicture?.requestWindow === 'function'
+}
+
+export function requestTaskPiPWindow() {
+  return window.documentPictureInPicture.requestWindow({ width: 420, height: 320 })
+}
+
 export function normalizeTimerSettings(value) {
   const isLongPreset = value?.focusMinutes === 50 && value?.breakMinutes === 10
   return {

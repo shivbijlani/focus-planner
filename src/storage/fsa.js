@@ -120,8 +120,9 @@ export async function listDirectory(dirHandle, path) {
   let dir = dirHandle
   try {
     for (const part of path.split('/').filter(Boolean)) dir = await dir.getDirectoryHandle(part)
-  } catch {
-    return null
+  } catch (error) {
+    if (error.name === 'NotFoundError') return null
+    throw error
   }
   const names = []
   for await (const [name, handle] of dir.entries()) {

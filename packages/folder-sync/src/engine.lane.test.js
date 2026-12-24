@@ -58,6 +58,22 @@ describe('engine: local writes and the mirror replay share one lane (#826)', () 
     vi.unstubAllGlobals()
   })
 
+  it('creates the first file in a local folder but never writes through a failed permission check', async () => {
+    const local = adapter()
+    const engine = createSyncEngine({ localAdapter: local, providers: [], redirectUri: '' })
+    await engine.initLocal()
+    const path = 'focus/sessions/first.json'
+    vi.spyOn(local, 'readFile')
+      .mockRejectedValueOnce(new DOMException('Missing folder', 'NotFoundError'))
+      .mockRejectedValueOnce(new DOMException('Access denied', 'NotAllowedError'))
+
+    await engine.writeFile(path, 'first session')
+    await expect(engine.writeFile(path, 'replacement')).rejects.toThrow('Access denied')
+    expect(local.files.get(path)).toBe('first session')
+    expect(meta.get(`local:${path}`).content).toBe('first session')
+    expect(queued).toEqual([path])
+  })
+
   it('continues a budget-limited batch without waiting for browser Background Sync scheduling', async () => {
     let channel
     vi.stubGlobal('BroadcastChannel', class { constructor() { channel = this } })
