@@ -5605,8 +5605,14 @@ function App() {
             selectedPath={selectedFile}
           />
         </div>
-        <a className="file sidebar-docs-link" href={docsAppHref()}>📄 Docs</a>
-        <a className="file sidebar-docs-link" href={`${import.meta.env.BASE_URL}focus/`}>⏱ Focus</a>
+        <a className="file sidebar-docs-link" href={docsAppHref()}>
+          <span className="storage-footer-icon">📄</span>
+          <span className="storage-footer-label">Docs</span>
+        </a>
+        <a className="file sidebar-docs-link" href={`${import.meta.env.BASE_URL}focus/`}>
+          <span className="storage-footer-icon">⏱</span>
+          <span className="storage-footer-label">Focus</span>
+        </a>
         <StorageFooter
           folderName={folderName}
           syncStatus={syncStatus}
