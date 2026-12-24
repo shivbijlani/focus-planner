@@ -1,17 +1,19 @@
 import { test, expect } from '@playwright/test'
 import { listFiles, planWith, readFile, seedPlan } from './helpers.js'
 
+const board = planWith({
+  today: ['| 42 | 🟡 | Write the report | - | 2026-10-04 | |'],
+  deferred: ['| 43 | 🔵 | Another task | - | 2026-10-04 | | |'],
+})
+
 test('focus timer selects a task and saves one completed session without changing the board', async ({ page }) => {
-  const board = planWith({
-    today: ['| 42 | 🟡 | Write the report | - | 2026-10-04 | |'],
-    deferred: ['| 43 | 🔵 | Another task | - | 2026-10-04 | | |'],
-  })
   await seedPlan(page, board)
   await page.getByRole('link', { name: '⏱ Focus' }).click()
   await expect(page).toHaveURL(/\/focus\/$/)
   await page.getByLabel('Search your tasks').fill('report')
-  await expect(page.getByRole('group', { name: 'Choose a task' }).getByRole('button')).toHaveCount(1)
-  await page.getByRole('button', { name: /Write the report/ }).click()
+  await expect(page.getByRole('option')).toHaveCount(1)
+  await page.getByRole('option', { name: /Write the report/ }).click()
+  await expect(page.getByRole('listbox')).toBeHidden()
   await page.getByLabel('Duration').fill('1')
   await page.clock.install()
   await page.getByRole('button', { name: 'Start', exact: true }).click()
@@ -23,7 +25,13 @@ test('focus timer selects a task and saves one completed session without changin
   await page.clock.fastForward('00:30')
   await expect(page.getByLabel('Focus time remaining')).toHaveText('00:40')
   await page.getByRole('button', { name: 'Resume' }).click()
+  await page.getByRole('button', { name: 'Report', exact: true }).click()
+  const report = page.getByRole('dialog', { name: 'Focus report' })
+  await expect(report.getByText(/No focus sessions completed/)).toBeVisible()
   await page.clock.fastForward('00:40')
+  await expect(report.locator('.focus-report-total')).toHaveText('1m across 1 session')
+  await expect(report.locator('summary')).toContainText('Write the report')
+  await page.keyboard.press('Escape')
   await expect(page.getByText('Focus complete. Session saved.')).toBeVisible()
   const paths = (await listFiles(page)).filter((path) => /^focus\/sessions\/.*\.json$/.test(path))
   expect(paths).toHaveLength(1)
@@ -37,13 +45,62 @@ test('focus timer selects a task and saves one completed session without changin
   expect((await listFiles(page)).filter((path) => path.startsWith('focus/sessions/'))).toEqual(paths)
   await page.getByRole('button', { name: 'Take a break' }).click()
   await expect(page.getByLabel('Short break time remaining')).toHaveText('05:00')
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await page.clock.fastForward('05:01')
+  await page.getByRole('button', { name: 'Start another focus' }).click()
+  await expect(page.getByText('#42 · Write the report')).toBeVisible()
+  expect((await listFiles(page)).filter(path => path.startsWith('focus/sessions/'))).toEqual(paths)
+})
+
+test.describe('Focus report in local time', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' })
+
+  test('loads historical tasks on demand and groups sessions by local finish day', async ({ page }) => {
+    const session = (id, endedAt) => JSON.stringify({
+      version: 1, id, task: { id: '17', title: 'Archived project', section: 'Today' },
+      startedAt: new Date(Date.parse(endedAt) - 25 * 60_000).toISOString(), endedAt, durationSeconds: 1500,
+    })
+    await page.setViewportSize({ width: 360, height: 740 })
+    await seedPlan(page, board, {
+      'focus/sessions/a.json': session('a', '2026-03-09T06:50:00Z'), // March 8 in Los Angeles
+      'focus/sessions/b.json': session('b', '2026-03-09T07:10:00Z'),
+      'focus/sessions/c.json': session('c', '2026-03-01T15:00:00Z'),
+      'focus/sessions/d.json': '{',
+    })
+    await page.clock.setFixedTime(new Date('2026-03-09T10:00:00Z'))
+    await page.goto('/focus/')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Report', exact: true }).click()
+    const report = page.getByRole('dialog', { name: 'Focus report' })
+    await expect(report.getByRole('alert')).toContainText('Could not read 1 session file')
+    await expect(report.locator('.focus-report-total')).toHaveText('25m across 1 session')
+    await report.getByRole('button', { name: 'Last 7 days' }).click()
+    await expect(report.locator('.focus-report-total')).toHaveText('50m across 2 sessions')
+    await report.getByRole('button', { name: 'All time' }).click()
+    await expect(report.locator('.focus-report-total')).toHaveText('1h 15m across 3 sessions')
+    await report.getByText(/Archived project/).click()
+    await expect(report.getByRole('listitem')).toHaveCount(3)
+    await expect(report.locator('time').first()).toContainText('Mar 9, 2026')
+    await report.getByRole('button', { name: 'Close report' }).click()
+    await expect(page.getByRole('combobox')).toBeVisible()
+    expect(await readFile(page, 'planner.md')).toBe(board)
+  })
 })
 
 test('phone can discard an unfinished session without recording it', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await seedPlan(page, planWith({ today: ['| 7 | 🟡 | Mobile task | - | 2026-10-04 | |'] }))
   await page.goto('/focus/')
-  await page.getByRole('button', { name: /Mobile task/ }).click()
+  await page.getByLabel('Search your tasks').fill('#7')
+  await page.getByRole('option', { name: /Mobile task/ }).click()
+  const duration = page.getByLabel('Duration')
+  await duration.clear()
+  await expect(duration).toHaveValue('')
+  await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeDisabled()
+  await duration.fill('181')
+  await expect(duration).toHaveAttribute('aria-invalid', 'true')
+  await duration.fill('10')
+  await expect(page.getByLabel('Focus time remaining')).toHaveText('10:00')
   await page.getByRole('button', { name: 'Start', exact: true }).click()
   page.once('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Reset' }).click()
@@ -51,4 +108,91 @@ test('phone can discard an unfinished session without recording it', async ({ pa
   expect((await listFiles(page)).filter((path) => path.startsWith('focus/sessions/'))).toEqual([])
   await page.getByRole('button', { name: 'Long break' }).click()
   await expect(page.getByLabel('Long break time remaining')).toHaveText('15:00')
+})
+
+test('an incomplete saved countdown cannot break Focus or create a session', async ({ page }) => {
+  await seedPlan(page, board)
+  await page.goto('/focus/')
+  await expect(page.getByRole('combobox')).toBeVisible()
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('planner-focus-timer:'))
+    localStorage.setItem(key, JSON.stringify({ mode: 'focus', status: 'completed', durationMs: 60_000, remainingMs: 0 }))
+  })
+  await page.reload()
+  await expect(page.getByText(/Could not restore the previous countdown/)).toBeVisible()
+  await expect(page.getByLabel('Focus time remaining')).toHaveText('25:00')
+  expect((await listFiles(page)).filter(path => path.startsWith('focus/sessions/'))).toEqual([])
+})
+
+test('task suggestions only appear while searching and dismiss without losing the selection', async ({ page }) => {
+  await seedPlan(page, board)
+  await page.goto('/focus/')
+  const search = page.getByRole('combobox', { name: 'Search your tasks' })
+  const options = page.getByRole('listbox')
+  await search.focus()
+  await expect(options).toBeHidden()
+  await search.fill('4')
+  await expect(page.getByRole('option')).toHaveCount(2)
+  await search.clear()
+  await expect(options).toBeHidden()
+  await search.fill('4')
+  await search.press('ArrowDown')
+  await search.press('Enter')
+  await expect(page.getByText('#43 · Another task')).toBeVisible()
+  await expect(search).toBeHidden()
+
+  await page.getByRole('button', { name: 'Change task' }).click()
+  await search.fill('report')
+  await search.press('Escape')
+  await expect(options).toBeHidden()
+  await expect(page.getByText('#43 · Another task')).toBeVisible()
+  await page.getByRole('button', { name: 'Change task' }).click()
+  await search.fill('report')
+  await page.getByLabel('Duration').focus()
+  await expect(options).toBeHidden()
+  await expect(page.getByText('#43 · Another task')).toBeVisible()
+})
+
+test('full screen preserves the timer and follows browser-initiated exit', async ({ page }) => {
+  await seedPlan(page, board)
+  await page.goto('/focus/')
+  await page.getByLabel('Search your tasks').fill('42')
+  await page.getByRole('option').click()
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  const enter = page.getByRole('button', { name: 'Full screen', exact: true })
+  await enter.click()
+  await expect(page.getByRole('button', { name: 'Exit full screen' })).toBeVisible()
+  await expect(page.getByText('#42 · Write the report')).toBeVisible()
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await page.evaluate(() => document.exitFullscreen())
+  await expect(enter).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Resume' })).toBeVisible()
+})
+
+test('the PiP window and Focus share one countdown and one saved session', async ({ page, context }) => {
+  await seedPlan(page, board)
+  await page.goto('/focus/')
+  test.skip(!await page.evaluate(() => !!window.documentPictureInPicture?.requestWindow), 'Requires Document PiP')
+  await page.getByLabel('Search your tasks').fill('42')
+  await page.getByRole('option').click()
+  await page.getByLabel('Duration').fill('1')
+  await page.clock.install()
+  const open = page.getByRole('button', { name: 'Pop out' })
+  const opened = context.waitForEvent('page')
+  await open.click()
+  const pip = await opened
+  await pip.setViewportSize({ width: 420, height: 320 })
+  await expect(pip.getByText('#42 · Write the report')).toBeVisible()
+  await pip.getByRole('button', { name: 'Start' }).click()
+  await page.clock.fastForward('00:10')
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await expect(pip.getByRole('button', { name: 'Resume' })).toBeVisible()
+  await expect(pip.getByLabel('Focus time remaining')).toHaveText(await page.getByLabel('Focus time remaining').innerText())
+  await pip.getByRole('button', { name: 'Resume' }).click()
+  await page.clock.fastForward('01:00')
+  await expect(pip.getByText('Focus complete. Session saved.')).toBeVisible()
+  await pip.evaluate(() => window.close())
+  await expect(open).toBeVisible()
+  await expect(page.getByText('Focus complete. Session saved.')).toBeVisible()
+  expect((await listFiles(page)).filter(path => path.startsWith('focus/sessions/'))).toHaveLength(1)
 })

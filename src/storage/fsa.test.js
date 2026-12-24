@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseTodos, listFiles } from './fsa.js'
+import { parseTodos, listFiles, listDirectory } from './fsa.js'
 
 describe('parseTodos', () => {
   it('parses checkbox todos at the start of a journal', () => {
@@ -21,6 +21,14 @@ describe('parseTodos', () => {
 })
 
 describe('listFiles', () => {
+  it('does not mistake a folder permission error for an empty history', async () => {
+    const folder = (name) => ({
+      async getDirectoryHandle() { throw new DOMException('Cannot list folder', name) },
+    })
+    await expect(listDirectory(folder('NotFoundError'), 'focus/sessions')).resolves.toBeNull()
+    await expect(listDirectory(folder('NotAllowedError'), 'focus/sessions')).rejects.toThrow('Cannot list folder')
+  })
+
   it('returns an empty list when the directory handle is null', async () => {
     // Regression: the Settings file manager crashed with
     // "Cannot read properties of null (reading 'entries')" when an FSA source's

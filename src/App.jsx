@@ -59,9 +59,11 @@ import {
   normalizeTimerSettings,
   normalizeTimerState,
   pauseTimer,
+  requestTaskPiPWindow,
   resetTimer,
   skipTimerPhase,
   startTimer,
+  supportsTaskPiP,
   timerDurationMs,
   timerRemainingMs,
 } from './pipTimer.js'
@@ -1837,10 +1839,7 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
   if (sortedRows.length === 0 && !showAddDialog && !isTaskSection) return null
   
   const openTaskPiP = async (taskId, taskName, priority, journalPath) => {
-    const pipWindow = await documentPictureInPicture.requestWindow({
-      width: 420,
-      height: 320,
-    })
+    const pipWindow = await requestTaskPiPWindow()
 
     const style = pipWindow.document.createElement('style')
     style.textContent = `
@@ -2294,7 +2293,7 @@ function TaskSection({ title, tableLines, onNavigate, defaultOpen = true, manage
     }
 
     // Add "Focus Sticky Note" option
-    if ('documentPictureInPicture' in window) {
+    if (supportsTaskPiP()) {
       const taskName = row['Task'] || ''
       const priority = row[headers.find(h => h.includes('🎯')) || '🎯'] || ''
       options.push({

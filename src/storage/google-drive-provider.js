@@ -170,6 +170,22 @@ export class GoogleDriveProvider {
     return this._listRecursive(folderId, '')
   }
 
+  // Token renewal can redirect the tab. Only list on demand, not from board polling.
+  supportsBackgroundListing = false
+
+  async listDir(dir) {
+    await this._ensureToken()
+    const folderId = await this._resolveFolderId(dir)
+    if (!folderId) return null
+    const names = []
+    for (const item of await this._listFolder(folderId)) {
+      if (item.mimeType === 'application/vnd.google-apps.folder' || item.name.includes('/')) continue
+      this._fileIndex[`${dir}/${item.name}`] = item.id
+      names.push(item.name)
+    }
+    return names
+  }
+
   async listFlat() {
     await this._ensureToken()
     const folderId = await this._ensureFolder()

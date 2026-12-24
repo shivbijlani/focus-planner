@@ -34,13 +34,30 @@ primary remains a separate link from the Markdown briefing.
 
 ## Focus timer
 
-Open **Focus** from the Planner sidebar or at `/focus/`. Search for a task by
-name or ID, select it, and start a focus timer. Focus, short break, and long
-break durations can be changed before starting; a running timer can be paused
-or reset. The countdown survives a reload in the same browser. Completed focus
-sessions are stored in the active planner source as individual
-`focus/sessions/<id>.json` files, with the task, start, end, and focused
-duration for a future report. Breaks and discarded sessions are not recorded.
+Open **Focus** from the Planner sidebar or at `/focus/`. Start typing a task name
+or ID to see matches. Click a task or use the arrow keys and Enter. The list
+closes on selection, Escape, or leaving the field. **Change task** reopens the
+search. Adjust the duration before starting a focus timer or a short or long break.
+Focus keeps your task selected across breaks and reloads. If it's no longer on
+your board on reload, a session already in progress keeps its original task,
+but starting the next one requires a new selection.
+
+Where supported, **Full screen** enlarges the timer (Esc exits), and **Pop out**
+opens a compact, always-on-top Picture-in-Picture window. Both control the same
+timer. Closing the pop-out does not stop it. The countdown survives a reload
+in the same browser.
+
+Open **Focus → Report** for totals by task for **Today**, **Last 7 days**
+(including today), or **All time**. Expand a task for individual finish times
+and durations. Sessions count on the local day they finish. Opening the report
+doesn't interrupt a running timer.
+
+Each completed focus session writes `focus/sessions/<id>.json` to the active
+planner source, not to the task's journal. With Browser Storage this is an
+IndexedDB record (`focus-planner` database, `files` store). It includes the
+task ID, title and section, UTC start and end times, and focused seconds excluding
+pauses. Breaks and discarded sessions are not logged. The report reads these
+files on demand, including sessions for tasks that have since left the board.
 The open page chimes at completion when browser audio is available. Closing or
 reloading it can prevent the chime; reopening it still restores the countdown.
 

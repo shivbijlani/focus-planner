@@ -19,7 +19,7 @@ function notify() {
 }
 
 export function readerFor(provider) {
-  if (!provider || typeof provider.listDir !== 'function') return null
+  if (typeof provider?.listDir !== 'function' || provider.supportsBackgroundListing === false) return null
   let r = readers.get(provider)
   if (!r) {
     r = createAgentMetadataReader({

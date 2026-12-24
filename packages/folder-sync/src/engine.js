@@ -461,7 +461,13 @@ export function createSyncEngine({ localAdapter, providers = [], deferLocalInit 
     },
     async writeFile(name, contents) {
       const res = await exclusive(async () => {
-        const previousContent = await localAdapter.readFile(name)
+        // File System Access throws instead of returning '' before the first write.
+        let previousContent = ''
+        try {
+          previousContent = await localAdapter.readFile(name)
+        } catch (error) {
+          if (error?.name !== 'NotFoundError') throw error
+        }
         const r = await localAdapter.writeFile(name, contents)
         const merged = await saveLocalReplica(name, contents, { previousContent })
         if (merged !== contents) await localAdapter.writeFile(name, merged)
