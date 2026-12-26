@@ -18,7 +18,7 @@ loop itself lives under `plugins/overnight-agent/`.
 | Layer | Primary files | What it guards against |
 | --- | --- | --- |
 | OS-dispatched supervision | `plugins/overnight-agent/checks/install-oa-supervisor.ps1`, `oa-supervisor.ps1`, `oa-supervisor-daemon.ps1`, `supervisor-liveness-sweep.ps1`, `supervisor-replay.mjs` | The agent's own `*/30` schedule going stuck/dead, or the app tree leaking CPU |
-| Optional reliability/browser/update-check tray | `plugins/overnight-agent/checks/oa-supervisor-tray.ps1`, `oa-supervisor-startup.ps1`, `install-oa-reliability-tray.ps1`, `reliability-supervisor.mjs`, `consumer-browser-watchdog.mjs`, `consumer-update-check.mjs`, `oa-user-settings.mjs` | The desktop app itself hanging over a longer horizon (M/N preventive restart), stuck/closed browser automation slots, and a stale plugin install — each opt-in, via one `HKCU` Run entry |
+| Optional reliability/browser/update-check tray | `plugins/overnight-agent/checks/oa-supervisor-tray.ps1`, `oa-supervisor-startup.ps1`, `install-oa-reliability-tray.ps1`, `plugins/overnight-agent/checks/reliability-supervisor.mjs`, `consumer-browser-watchdog.mjs`, `consumer-update-check.mjs`, `oa-user-settings.mjs` | The desktop app itself hanging over a longer horizon (M/N preventive restart), stuck/closed browser automation slots, and a stale plugin install — each opt-in, via one `HKCU` Run entry |
 | Stuck-run and orphan repair | `plugins/overnight-agent/checks/stuck-run-sweep.mjs`, `orphan-liveness-sweep.mjs` | A `running` row, live ask, or live journal becoming invisible and permanently blocking progress |
 | Silent remedy | `plugins/overnight-agent/checks/oa-supervisor.ps1` | Alert fatigue from “red but unactioned” findings |
 | Deploy propagation | `version-bump-sweep.mjs`, `installed-skill-drift-sweep.mjs`, `installed-capability-sweep.mjs`, `sync-oa-home.ps1`, `SKILL.md` | Merged fixes not reaching the bytes the machine actually executes |
@@ -115,6 +115,16 @@ requires quiet, while critical pressure permits an interruption with bounded gra
 close followed by identity-checked force. Fresh evidence, a separate recovery cooldown,
 and the existing action lock prevent stale readings or competing checks from authorizing
 restarts. Thresholds, evidence rules, and limitations are documented in the plugin README.
+
+### The restart engine: `reliability-supervisor.mjs`
+
+The tray delegates every restart decision to one Node module, `plugins/overnight-agent/checks/reliability-supervisor.mjs`, so the policy is testable without Windows.
+
+- **Quiet first, deadline second.** It restarts the desktop app at a quiet opportunity once the app has run about three hours, and at a hard deadline of four hours. A quiet window of fifteen minutes is required, and consecutive app restarts are at least sixty minutes apart. Rejected alternative: restart on a fixed clock, which would interrupt a user mid-turn.
+- **Activity is classified conservatively.** Each session is `idle`, `active`, `unknown` or `excluded`. A pending human question, a live tool, background work, startup, or a new interactive turn makes it active. Unknown liveness stays unknown and never counts as idle; the overall verdict is active if any session is active, unknown if any is unknown, and idle only after a continuous quiet window.
+- **A hard or forced restart needs explicit authorization,** and the restart target must have the Copilot app's executable identity. An intentional closure by the user blocks a restart.
+- **A restart is a transaction:** inspect, request shutdown, await it, force only if necessary, launch, await readiness, then verify the scheduler is back. It holds an exclusive lease lock, persists state and an audit log, honours a cooldown, and recovers an interrupted atomic JSON swap.
+- **Stuck-run repair** uses a grace period of 20 minutes, 15 minutes of silence, and 60 minutes of confirmation before acting.
 
 ## Liveness-gated stuck detection and orphan repair
 

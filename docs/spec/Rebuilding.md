@@ -274,6 +274,14 @@ npx vitest run packages/mcp-cred-vault/src/schema.test.js
 
 
 </details>
+## 7b. Build the shared packages and the Focus timer
+
+1. **Shared task rules** ([Domain-planner-shared-core](Domain-planner-shared-core)): implement the sort key and move rules once, and make the app import them. Verify with the sort and move tests.
+2. **Docs library** ([Domain-docs-core](Domain-docs-core)): parser, block ids, anchors, review sets, validation. Verify with its anchor, doc, review and validate tests.
+3. **Publisher** ([Domain-docs-publisher](Domain-docs-publisher)): atomic write, lock, status, comments, `fp-docs`. Verify with the publisher, agent-loop and standalone tests.
+4. **Planner tools** ([Domain-planner-tools](Domain-planner-tools)): plan-then-execute operations on top of the shared core. Verify with the tools, docs and pack tests.
+5. **Focus timer** ([Domain-app](Domain-app)): the `focus/index.html` entry, timer state, session files and report. Verify with `src/focus/focus.test.js` and `e2e/focus.spec.js`.
+
 ## 8. Build the Overnight Agent plugin last
 
 The plugin depends on almost every format defined above:
