@@ -216,6 +216,33 @@ existing journal Markdown subset; it is not a JSON format. The threshold is 1,50
 words by default, after hidden HTML comments and marker metadata are stripped. The Docs app and
 agent use the same measure.
 
+### Focus sessions — `focus/sessions/<uuid>.json`
+
+One file per completed focus session, written by the Focus page ([Domain-app](Domain-app)). Breaks and discarded sessions are never written. Invariants: one writer (the Focus page); a file is never edited after writing; a file that is not valid JSON of this shape is counted as unreadable by the report and otherwise ignored; reports recompute totals from these files and nothing else is stored.
+
+> [!NOTE]
+> **Data sample: a focus session record.** Optional implementation detail.
+
+<details>
+<summary><strong>Show an annotated focus session</strong></summary>
+
+```json
+{
+  "version": 1,
+  "id": "3b0f6c1e-0d52-4a43-9d6e-5f9d1a2c7e10",
+  "task": { "id": "70", "title": "New task description", "section": "Today" },
+  "startedAt": "2026-01-27T09:00:00.000Z",
+  "endedAt": "2026-01-27T09:25:00.000Z",
+  "durationSeconds": 1500
+}
+```
+
+`durationSeconds` is the focused time used for totals; `endedAt` determines the local finish day. The file name is `<id>.json`.
+
+</details>
+
+The in-progress countdown is not a planner file: it lives in browser storage under `planner-focus-timer:<draftScope>` and is discarded, with a warning, if it fails validation.
+
 ## 4. Agent permissions, settings, and per-task state
 
 ### `agent-gate.md`

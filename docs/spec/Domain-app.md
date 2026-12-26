@@ -71,6 +71,49 @@ export function appendJournalMessage(content, text, today = localISODate()) {
 </details>
 The snippet above from `src/journalChat.js` is the journal-writing contract: new user text is appended at the bottom, grouped under a `## YYYY-MM-DD` day heading, and stamped with `<!-- from: me -->` when attribution would otherwise be ambiguous.
 
+## Focus timer (`/focus/`)
+
+Focus is a second page of the same app, reached at `/focus/`, with links back to the Planner and to Docs. It is a Pomodoro-style timer **linked to a task** that records how long the user actually focused on it. It is deliberately a separate page with its own entry point, so it never touches the board's editing flow, and it **does not modify the board or any journal**: the board is only read, to offer the task list (issue #880).
+
+What a person sees and what the system must do:
+
+- **Choose a task by typing.** Suggestions appear only while searching, by task name or ID; selecting one fixes the task for the session, and dismissing the list loses nothing. Tasks come from the board's Today, Tomorrow and Deferred sections; there is no second task list.
+- **Three modes with adjustable length.** Focus (25 minutes), short break (5) and long break (15) by default; the duration is an editable whole number of minutes from 1 to 180, and an invalid entry blocks starting.
+- **Pause, resume, reset, chime.** Starting needs a task in Focus mode. Pausing keeps the remainder. Resetting a started session asks for confirmation and **records nothing**. Completion plays a short tone and, for a focus session, saves a record.
+- **Wall-clock correctness.** A running timer is a deadline, not a counter, so a background tab, a reload or a sleeping device cannot drift it; the countdown survives a reload because its state is stored in the browser per storage scope. An unreadable or incomplete stored countdown is reset with a visible notice and **never** creates a session.
+- **Full screen and Pop out.** The same countdown can go full screen or into a browser Picture-in-Picture window where supported. The pop-out and the page share one countdown and one saved session.
+- **Report.** **Focus → Report** shows Today, Last 7 days or All time, grouped by task ID and local finish day, with each task expandable to its sessions. Totals are **recomputed from the session files every time**; no second report is stored.
+
+Only completed **focus** sessions are recorded. Breaks and discarded sessions are never logged. Each record is one file written to the active planner source; its format is in [Data-Formats](Data-Formats).
+
+Design decisions:
+
+- **One file per session, never an append to a shared log.** Two devices finishing sessions at the same time cannot conflict, and a partial write damages at most one record. Rejected: a single log file, which would need merging across devices.
+- **Totals derived, not stored.** A stored total could disagree with the sessions it summarises, and could not survive a rename or a deleted session file.
+- **Duration is focused time, not elapsed time.** The report counts the recorded focused seconds, not elapsed wall time, and shows the latest recorded title is shown for a renamed task.
+- **Unreadable sessions are counted, not hidden.** The report loads session files through the bounded journal load queue, reports how many could not be read.
+
+> [!NOTE]
+> **Technical detail: Focus modules.** Optional implementation detail; the surrounding section states the product behavior.
+
+<details>
+<summary><strong>Show Focus modules and exports</strong></summary>
+
+| Path | Exports | Role |
+| --- | --- | --- |
+| `src/focus/focus.js` | `MAX_MINUTES`, `MODES`, `SESSION_DIR`, `SESSION_FILE`, `boardTasks`, `formatTime`, `freshTimer`, `isFocusTask`, `parseStoredTimer`, `remainingMs`, `sessionRecord` | Timer state, stored-state validation, board task extraction and the session record. |
+| `src/focus/report.js` | `formatDuration`, `loadSessions`, `summarizeSessions` | Reads session files and groups them by task and local finish day. |
+| `src/focus/FocusApp.jsx` | `default` | Boot (storage, board, restore countdown), timer, save, pop-out. |
+| `src/focus/FocusReport.jsx` | `default` | The report panel. |
+| `src/focus/TaskPicker.jsx` | `default` | Type-ahead task search. |
+| `src/focus/TimerViewControls.jsx` | `default` | Full-screen and Picture-in-Picture controls. |
+| `src/focus/main.jsx` | — | Page entry, built from the `focus/index.html` entry point alongside the main and Docs pages. |
+| `src/pipTimer.js` | `supportsTaskPiP`, `requestTaskPiPWindow`, `createTimerState` and related timer helpers | Picture-in-Picture window support detection and request. |
+
+Constants: sessions are written under `focus/sessions` and the longest duration is 180 minutes. Stored timer state lives in browser storage under `planner-focus-timer:<draftScope>`.
+
+</details>
+
 ## Behavioural requirements from tests
 
 The strongest contracts come from `src/focusPlanOps.test.js`, `src/boardWakeMigration.test.js`, `src/raggedRow.test.js`, `src/misfiledLinkedId.test.js`, `src/journalChat.test.js`, `src/journalLoadQueue.test.js`, `src/journalHydrationWiring.test.js`, `src/unreachableJournals.test.js`, and `src/readState/readStateService.test.js`.

@@ -70,6 +70,27 @@ These 35 suites define the planner UI and board model: task IDs, Today/Deferred 
 
 </details>
 
+## Focus timer behaviour ([Domain-app](Domain-app))
+
+- The task list comes from the board reader over the active sections (Today, Tomorrow, Deferred) and ignores Priorities.
+- Totals count focused seconds, not elapsed time, group by task ID and local finish day, and use the latest task name.
+- Each session is counted once; unreadable files are flagged and unrelated paths are ignored.
+- A new, empty sessions folder is distinguished from a failed listing.
+- A running timer is wall-clock deadline based, and the actual completion time is retained.
+- (E2E) A completed session is saved without changing the board; the report groups by local day; a phone discard records nothing; an incomplete saved countdown is not recorded; suggestions appear only while searching; full screen works; Picture-in-Picture shares one countdown and one session.
+
+## Shared task rules behaviour ([Domain-planner-shared-core](Domain-planner-shared-core))
+
+The 34 tests in `packages/planner-shared-core/src/taskSort.test.js` and `packages/planner-shared-core/src/taskMove.test.js` require one sort key (section, urgency, priority, row order, id) and one move set used identically by the app and agent tooling; see the domain page for each rule.
+
+## Planner tools behaviour ([Domain-planner-tools](Domain-planner-tools))
+
+The tests in `packages/planner-tools/test/tools.test.js`, `packages/planner-tools/test/docs.test.js` and `packages/planner-tools/test/pack.test.js` require that every write operation is planned first and then executed, that the allowlist guardrail refuses writes outside the sanctioned files, and that the packed tool installs standalone.
+
+## Docs library and publisher behaviour ([Domain-docs-core](Domain-docs-core), [Domain-docs-publisher](Domain-docs-publisher))
+
+The anchor, document, review and validation tests in `packages/docs-core/src/` require stable block ids, comment re-anchoring, review-set traversal and reader-side validation. The publisher, agent-loop and standalone tests require atomic publish with rollback, twenty retained snapshots, refusal of unadopted hand edits, one registry read per agent-loop scan, and that a live lock is never reclaimed. The full list is in [Domain-docs-publisher](Domain-docs-publisher) and [Domain-docs](Domain-docs).
+
 ## Configuration behaviour ([Domain-config](Domain-config))
 
 The config suites pin the markdown documents and settings files the app and agent share.
