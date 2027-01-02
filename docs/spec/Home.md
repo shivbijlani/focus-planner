@@ -34,11 +34,11 @@ Every core design decision in this system exists to make that safe:
 
 ## How the pieces fit together
 
-Twelve domains divide the system: a browser-facing board (`app`), the on-disk formats and their
+Sixteen domains divide the system: a browser-facing board (`app`), the on-disk formats and their
 shared config (`config`, `storage`), a bidirectional sync engine (`folder-sync`), an autonomous
 overnight worker (`overnight-agent`), a Telegram mirror (`telegram-bridge`), a static journal
 publisher (`task-paper`), supporting services (`mcp-cred-vault`, `install-prompt`, `diagnostics`),
-the server and build entry points (`root`), and repository tooling including this spec's own
+the server and build entry points (`root`), shared packages for board ordering (`planner-shared-core`), the Docs format (`docs-core`) and its sole writer (`docs-publisher`), agent tools over OneDrive (`planner-tools`), and repository tooling including this spec's own
 generation pipeline (`scripts`). See [Architecture](Architecture) for how they compose at runtime and
 [Rebuilding](Rebuilding) for the order to build them in.
 
@@ -56,6 +56,10 @@ generation pipeline (`scripts`). See [Architecture](Architecture) for how they c
 | [Domain-config](Domain-config) | Agent gate, user settings, `AGENTS.md`, and their write-safety guarantees. |
 | [Domain-diagnostics](Domain-diagnostics) | Structured, no-content-leak logging shared across storage providers. |
 | [Domain-folder-sync](Domain-folder-sync) | The CRDT merge engine and service-worker sync client. |
+| [Domain-docs-core](Domain-docs-core) | The shared Docs format library: blocks, anchoring, review merge, validation limits. |
+| [Domain-docs-publisher](Domain-docs-publisher) | `fp-docs`, the only writer of publisher-owned Docs files, and the Docs agent loop. |
+| [Domain-planner-shared-core](Domain-planner-shared-core) | The board sort key and the move-set / broken-link rules. |
+| [Domain-planner-tools](Domain-planner-tools) | Guard-railed agent tools for the planner in OneDrive: plan/execute protocol, allowlist, CLI and MCP. |
 | [Domain-install-prompt](Domain-install-prompt) | The install/onboarding prompt UI (and its untested-code gap). |
 | [Domain-mcp-cred-vault](Domain-mcp-cred-vault) | Schema-validated credential storage for MCP servers. |
 | [Domain-overnight-agent](Domain-overnight-agent) | The autonomous work-loop plugin: state machine, run phases, self-healing checks. |

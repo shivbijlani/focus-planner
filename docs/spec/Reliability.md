@@ -116,6 +116,40 @@ close followed by identity-checked force. Fresh evidence, a separate recovery co
 and the existing action lock prevent stale readings or competing checks from authorizing
 restarts. Thresholds, evidence rules, and limitations are documented in the plugin README.
 
+The decision engine behind the tray is `plugins/overnight-agent/checks/reliability-supervisor.mjs`.
+It is a Node module rather than PowerShell so its decisions are testable with injected command
+adapters. It classifies the app's activity (pending human interaction, a live tool, background
+work, startup, or a new interactive turn each count as "active" and defer a restart), picks a
+reason (preventive deadline, stuck run, or memory pressure), enforces a restart cooldown, and
+records every attempt in a state file that survives an interrupted write. A restart is never
+authorised implicitly: the forced path requires an explicit authorisation string, and a live
+holder of the exclusive action lock always wins.
+
+> [!NOTE]
+> **Technical detail: supervisor defaults and exports.** Optional implementation detail; the paragraph above states the behaviour.
+
+<details>
+<summary><strong>Show default configuration and exported functions</strong></summary>
+
+| Setting group | Defaults in `DEFAULT_CONFIG` |
+| --- | --- |
+| `memoryPressure` | disabled |
+| `preventiveRestart` | target 3 h, hard deadline 4 h, 15-minute quiet window |
+| `appRestart` | at least 60 minutes between restarts, with a recorded force-termination authorisation |
+| `supervisor` | enabled; check every 900 s; heartbeat 15 s; lock lease 120 s; replacement deadline 300 s |
+| `stuckRunRepair` | auto-repair on; 20-minute grace; 15-minute silence; 60-minute confirmation; 60 s first-event deadline |
+| `startup` | shutdown 60 s, force termination 180 s, readiness 120 s, scheduler verification 120 s, 5 s retry backoff, 3 attempts |
+| `evidence` | at most 32 items, 2,048-character strings, 100 attempts kept |
+| `commands` | snapshot, request-shutdown, force-terminate, launch, readiness and scheduler-verification adapters, each configurable |
+
+Exports: `DEFAULT_CONFIG`, `HARD_RESTART_AUTHORIZATION`, `acquireExclusiveLock`, `assessActivity`,
+`atomicJsonWrite`, `classifyActivity`, `commandAdapters`, `cooldownStatus`, `createSupervisor`,
+`determineReason`, `initialState`, `jsonSwapPaths`, `loadConfig`, `loadState`, `main`, `parseArgs`,
+`reclamationClaimPath`, `recoverInterruptedJsonSwap`, `restartCycleStatus`, `runCommand`,
+`validateConfig`. It imports the memory-pressure observer from `memory-pressure.mjs`.
+
+</details>
+
 ## Liveness-gated stuck detection and orphan repair
 
 `plugins/overnight-agent/checks/stuck-run-sweep.mjs` is the main repairer for stuck workflow rows.

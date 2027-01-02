@@ -325,6 +325,10 @@ Once the code exists, close the loop by matching the checked-in workflows:
 
 Those are the exact gating steps in `.github/workflows/ci.yml`; `.github/workflows/deploy.yml` repeats `npm ci` and `npm run build` before publishing Pages. The spec pipeline in `.github/workflows/spec-wiki.yml` then layers `node scripts/spec/collect.mjs`, Copilot-driven page generation, and `node scripts/spec/verify.mjs` on top of that same install/build baseline.
 
+Browser behaviour that unit tests cannot reach is checked by the Playwright suites under `e2e/`. The settings suite (`e2e/settings.spec.js`) is the acceptance check for the Settings dialog: the agent-gate and `user-settings.md` editors save and survive a reload, the mission statement persists and pins to the board, the offered storage choices are browser, local folder, OneDrive and Google Drive, and switching or failing to restore a saved storage source never changes the saved choices.
+
+The shared packages are built as independent units, each verified by its own tests before anything imports it: [Domain-planner-shared-core](Domain-planner-shared-core) (sort and move rules, pure functions), [Domain-docs-core](Domain-docs-core) (Docs format), then [Domain-docs-publisher](Domain-docs-publisher) and [Domain-planner-tools](Domain-planner-tools) (which depend on the Docs format and, for the tools, on the board and journal modules from the app).
+
 If you have to cut scope during a rebuild, do not cut Stages 1–4. The current import graph makes them the shared substrate for everything else: the UI imports them, sync imports them, and the automation stack reads the files they define.
 
 See also [Domain-app](Domain-app), [Domain-config](Domain-config), [Domain-storage](Domain-storage), [Domain-folder-sync](Domain-folder-sync), [Domain-telegram-bridge](Domain-telegram-bridge), and [Domain-overnight-agent](Domain-overnight-agent).
